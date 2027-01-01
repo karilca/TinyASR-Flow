@@ -38,14 +38,15 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Copy-Item target/release/govor.exe dist/Govor-portable.exe
           Copy-Item target/release/govor-cli.exe dist/govor-cli.exe
-      - name: Build per-user MSI (WiX v4 if installed)
+      - name: Build per-user MSI (WiX v4)
         shell: pwsh
         run: |
-          if (-not (Get-Command wix -ErrorAction SilentlyContinue)) {
-            dotnet tool install --global wix
-          }
-          wix --version
-          wix build -arch x64 -d BinDir=target\release packaging/windows/govor.wxs -o dist/Govor-0.1.0-per-user.msi
+          $wixDir = Join-Path $env:RUNNER_TEMP "wix4"
+          dotnet tool install --tool-path $wixDir wix --version 4.0.6
+          $wix = Join-Path $wixDir "wix.exe"
+          & $wix --version
+          $binDir = Join-Path $PWD "target\release"
+          & $wix build -arch x64 -d "BinDir=$binDir" packaging/windows/govor.wxs -o dist/Govor-0.1.0-per-user.msi
       - uses: actions/upload-artifact@v4
         with:
           name: govor-windows
