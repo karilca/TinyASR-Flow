@@ -40,7 +40,7 @@
 
 ## Round 3 — Windows
 - [x] Cross-check `cargo check -p govor-platform --target x86_64-pc-windows-msvc` — 0 errors, 0 clippy warnings
-- [ ] Private GitHub CI green on `windows-latest` — pushed to private `https://github.com/karilca/TinyASR-Flow`, awaiting run result
+- [x] Private GitHub CI green on `windows-latest` — CI run `53150082592` (`https://github.com/karilca/TinyASR-Flow/actions/runs/53150082592`): both `check (ubuntu-latest)` (6m56s) and `check (windows-latest)` (11m49s) passed fmt, clippy `-D warnings`, `cargo test --workspace`, and `cargo deny check`
 - [x] Complete Windows hooks (left/right modifiers, all 6 bindings, mouse buttons, activity tracking), tray menu, overlay click/drag/active-monitor centering, multi-format clipboard + `read_selection_text` — compiled & clippy-clean on `x86_64-pc-windows-msvc`
 - [ ] Real Windows computer checklist test
 
