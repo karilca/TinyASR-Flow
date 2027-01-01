@@ -165,8 +165,8 @@ impl AudioCapture {
                     let stream = match client
                         .create_record_stream(params, move |bytes: &[u8]| {
                             let mut samples = Vec::with_capacity(bytes.len() / 4);
-                            for c in bytes.chunks_exact(4) {
-                                samples.push(f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+                            for &c in bytes.as_chunks::<4>().0 {
+                                samples.push(f32::from_le_bytes(c));
                             }
                             if samples.is_empty() {
                                 return;

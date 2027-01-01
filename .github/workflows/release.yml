@@ -41,8 +41,11 @@ jobs:
       - name: Build per-user MSI (WiX v4 if installed)
         shell: pwsh
         run: |
-          dotnet tool install --global wix
-          wix build packaging/windows/govor.wxs -o dist/Govor-0.1.0-per-user.msi
+          if (-not (Get-Command wix -ErrorAction SilentlyContinue)) {
+            dotnet tool install --global wix
+          }
+          wix --version
+          wix build -arch x64 -d BinDir=target\release packaging/windows/govor.wxs -o dist/Govor-0.1.0-per-user.msi
       - uses: actions/upload-artifact@v4
         with:
           name: govor-windows

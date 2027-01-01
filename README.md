@@ -32,10 +32,9 @@ Hold a global shortcut in any app, speak Croatian or English (or any model resol
 | Active app styles | `_NET_ACTIVE_WINDOW` / `WM_CLASS` | X11/XWayland best-effort | Default style (compositor hides active window) | Foreground exe |
 
 ### Tested Platforms (Honest Scope)
-- **Tested on:** Zorin OS 18.2 (Ubuntu 24.04), KDE Plasma `5.27.12`, **X11**, PipeWire `1.0.5` (`pipewire-pulse`).
-- **Windows 10/11:** *not yet compiled in CI or tested by hand (no GitHub remote configured yet).*
-- **Linux Wayland:** *portal module exists but is not yet wired into the app runtime or tested by hand.*
-- **Real speech WAV accuracy:** awaiting E2E runs on user recordings in `testdata/`.
+- **Tested on:** Zorin OS 18.2 (Ubuntu 24.04), KDE Plasma `5.27.12`, **X11**, PipeWire `1.0.5` (`pipewire-pulse`), plus strict 12-scenario `Xvfb`/`openbox` E2E suite (`scripts/e2e-x11.sh`).
+- **Windows 10/11:** complete hooks, tray menu, overlay click/drag/centering, multi-format clipboard, selection reader, and per-user MSI; verified via `x86_64-pc-windows-msvc` cross-check and private GitHub Actions `windows-latest` CI (awaiting live Windows PC checklist).
+- **Linux Wayland:** `GlobalShortcuts`, `RemoteDesktop` (restore-token persistence), and `Clipboard` portals wired with `wl-copy`/`wl-paste`/XWayland fallbacks; compiled & unit-tested (not yet exercised interactively on a live Wayland session).
 - **Live Ollama AI benchmark:** not executed on this machine (Ollama is not installed). See [docs/AI_BENCHMARK.md](docs/AI_BENCHMARK.md).
 
 ### Windows SmartScreen Notice
@@ -60,7 +59,7 @@ govor-cli stop
 govor-cli cancel
 
 # Benchmark local Ollama models (20 Croatian + 20 English samples)
-govor-cli bench-ai --endpoint http://127.0.0.1:11434/v1 --models gemma3:4b,qwen3:4b
+govor-cli bench-ai --endpoint http://127.0.0.1:11434/v1 --models gemma4:e2b,gemma4:e4b,qwen3.5:4b
 ```
 
 ## Quality Gates

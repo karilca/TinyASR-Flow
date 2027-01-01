@@ -79,7 +79,12 @@ fn find_argb_visual(screen: &x11rb::protocol::xproto::Screen) -> (u8, Visualtype
 
 fn rgba_to_bgra(src: &[u8], dst: &mut Vec<u8>) {
     dst.resize(src.len(), 0);
-    for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
+    for (s, d) in src
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(dst.as_chunks_mut::<4>().0.iter_mut())
+    {
         d[0] = s[2];
         d[1] = s[1];
         d[2] = s[0];

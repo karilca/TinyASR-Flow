@@ -433,8 +433,10 @@ fn snapshot_all_clipboard_formats(
         return Err(());
     };
     let target_atoms: Vec<u32> = targets_bytes
-        .chunks_exact(4)
-        .map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&c| u32::from_ne_bytes(c))
         .collect();
     if target_atoms.is_empty() {
         return Err(());

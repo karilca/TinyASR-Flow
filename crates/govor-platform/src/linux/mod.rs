@@ -6,7 +6,95 @@ pub mod x11_hotkeys;
 pub mod x11_inject;
 pub mod x11_overlay;
 
-use crate::{ActiveAppInfo, InjectReport, PlatformDiagnostics, PlatformError};
+use crossbeam_channel::Receiver;
+use govor_core::config::ShortcutBinding;
+
+use crate::{
+    ActiveAppInfo, HotkeyEvent, HotkeyListener, InjectReport, PlatformDiagnostics, PlatformError,
+};
+
+/// Unified Linux global hotkey listener supporting X11 (`XInput2`) and Wayland (`GlobalShortcuts` portal).
+pub enum LinuxHotkeyListener {
+    X11(x11_hotkeys::X11HotkeyListener),
+    Wayland(wayland::WaylandHotkeyListener),
+}
+
+impl LinuxHotkeyListener {
+    pub fn start(
+        ptt: ShortcutBinding,
+        hands_free: Option<ShortcutBinding>,
+        double_tap_hands_free: bool,
+        command_mode: ShortcutBinding,
+        paste_last: ShortcutBinding,
+        switch_language: Option<ShortcutBinding>,
+    ) -> Result<Self, PlatformError> {
+        if is_wayland() {
+            wayland::WaylandHotkeyListener::start().map(Self::Wayland)
+        } else {
+            x11_hotkeys::X11HotkeyListener::start(
+                ptt,
+                hands_free,
+                double_tap_hands_free,
+                command_mode,
+                paste_last,
+                switch_language,
+            )
+            .map(Self::X11)
+        }
+    }
+
+    pub fn activity_seq(&self) -> u64 {
+        match self {
+            Self::X11(x) => x.activity_seq(),
+            Self::Wayland(w) => w.activity_seq(),
+        }
+    }
+
+    pub fn set_suppress_activity(&self, suppress: bool) {
+        match self {
+            Self::X11(x) => x.set_suppress_activity(suppress),
+            Self::Wayland(w) => w.set_suppress_activity(suppress),
+        }
+    }
+}
+
+impl HotkeyListener for LinuxHotkeyListener {
+    fn receiver(&self) -> &Receiver<HotkeyEvent> {
+        match self {
+            Self::X11(x) => x.receiver(),
+            Self::Wayland(w) => w.receiver(),
+        }
+    }
+
+    fn update_bindings(
+        &self,
+        ptt: ShortcutBinding,
+        hands_free: Option<ShortcutBinding>,
+        double_tap_hands_free: bool,
+        command_mode: ShortcutBinding,
+        paste_last: ShortcutBinding,
+        switch_language: Option<ShortcutBinding>,
+    ) {
+        match self {
+            Self::X11(x) => x.update_bindings(
+                ptt,
+                hands_free,
+                double_tap_hands_free,
+                command_mode,
+                paste_last,
+                switch_language,
+            ),
+            Self::Wayland(w) => w.update_bindings(
+                ptt,
+                hands_free,
+                double_tap_hands_free,
+                command_mode,
+                paste_last,
+                switch_language,
+            ),
+        }
+    }
+}
 
 pub fn is_wayland() -> bool {
     std::env::var("XDG_SESSION_TYPE")
@@ -175,5 +263,25 @@ pub fn active_app_info() -> ActiveAppInfo {
 }
 
 pub fn inject_text(text: &str, press_enter: bool) -> Result<InjectReport, PlatformError> {
-    x11_inject::inject_text(text, press_enter)
+    if is_wayland() {
+        wayland::inject_text(text, press_enter)
+    } else {
+        x11_inject::inject_text(text, press_enter)
+    }
+}
+
+pub fn set_clipboard_text(text: &str) -> Result<(), PlatformError> {
+    if is_wayland() {
+        wayland::wayland_set_clipboard_text(text)
+    } else {
+        x11_inject::set_clipboard_text(text)
+    }
+}
+
+pub fn read_selection_text() -> Option<String> {
+    if is_wayland() {
+        wayland::wayland_read_selection_text()
+    } else {
+        x11_inject::read_primary_selection()
+    }
 }

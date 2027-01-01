@@ -259,7 +259,7 @@ pub struct Orchestrator {
     asr_alive: bool,
     _asr_join: JoinHandle<()>,
     #[cfg(target_os = "linux")]
-    hotkeys: Option<govor_platform::linux::x11_hotkeys::X11HotkeyListener>,
+    hotkeys: Option<govor_platform::linux::LinuxHotkeyListener>,
     #[cfg(target_os = "windows")]
     hotkeys: Option<govor_platform::windows::hooks::WindowsHotkeyListener>,
     #[cfg(target_os = "linux")]
@@ -330,19 +330,26 @@ impl Orchestrator {
         });
 
         #[cfg(target_os = "linux")]
-        let hotkeys = if !govor_platform::linux::is_wayland() {
-            govor_platform::linux::x11_hotkeys::X11HotkeyListener::start(
-                config.push_to_talk.clone(),
-                config.hands_free.clone(),
-                config.double_tap_hands_free,
-                config.command_mode.clone(),
-                config.paste_last.clone(),
-                config.switch_language.clone(),
-            )
-            .ok()
-        } else {
-            None
+        let (hotkeys, hk_warning) = match govor_platform::linux::LinuxHotkeyListener::start(
+            config.push_to_talk.clone(),
+            config.hands_free.clone(),
+            config.double_tap_hands_free,
+            config.command_mode.clone(),
+            config.paste_last.clone(),
+            config.switch_language.clone(),
+        ) {
+            Ok(h) => (Some(h), None),
+            Err(e) => {
+                let msg = if govor_platform::linux::is_wayland() {
+                    govor_platform::linux::wayland::wayland_fallback_guidance().to_string()
+                } else {
+                    format!("Global hotkeys unavailable: {e}")
+                };
+                (None, Some(msg))
+            }
         };
+        #[cfg(not(target_os = "linux"))]
+        let hk_warning: Option<String> = None;
         #[cfg(target_os = "windows")]
         let hotkeys = govor_platform::windows::hooks::WindowsHotkeyListener::start(
             config.push_to_talk.clone(),
@@ -431,7 +438,7 @@ impl Orchestrator {
             show_window_requested: false,
             shutdown_requested: false,
             undo_deadline: None,
-            warning_text: None,
+            warning_text: hk_warning,
             recovered_count: 0,
             pending_retry_ids: HashSet::new(),
             mic_test_capture: None,

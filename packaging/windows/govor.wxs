@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <?ifndef BinDir?>
+    <?define BinDir = "..\..\target\release"?>
+  <?endif?>
   <!-- Per-user installer: requires NO administrator rights (InstallScope="perUser"). -->
   <Package
     Name="Govor"
@@ -20,18 +23,22 @@
 
     <ComponentGroup Id="GovorComponents" Directory="INSTALLFOLDER">
       <Component Id="GovorExe" Guid="1A2B3C4D-5E6F-4789-90AB-CDEF01234501">
-        <File Id="GovorBinary" Source="..\..\target\release\govor.exe" KeyPath="yes" />
+        <File Id="GovorBinary" Source="$(var.BinDir)\govor.exe" />
         <Shortcut
           Id="GovorStartMenuShortcut"
           Directory="GovorMenuFolder"
           Name="Govor"
           Description="Local voice dictation powered by TinyASR"
+          Target="[#GovorBinary]"
           WorkingDirectory="INSTALLFOLDER"
           Advertise="no" />
         <RemoveFolder Id="RemoveGovorMenuFolder" Directory="GovorMenuFolder" On="uninstall" />
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\Govor" Name="installed" Type="integer" Value="1" KeyPath="yes" />
       </Component>
       <Component Id="GovorCliExe" Guid="1A2B3C4D-5E6F-4789-90AB-CDEF01234502">
-        <File Id="GovorCliBinary" Source="..\..\target\release\govor-cli.exe" KeyPath="yes" />
+        <File Id="GovorCliBinary" Source="$(var.BinDir)\govor-cli.exe" />
+        <RegistryValue Root="HKCU" Key="Software\Govor" Name="cli_installed" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </ComponentGroup>
 

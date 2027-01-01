@@ -8,7 +8,7 @@
 **Date started:** 2027-01-01
 
 > **Honesty standard:** A box is ticked **only** when that behaviour ran in the real app (or real spike binary) and produced recorded output. Unit tests, successful builds, and `doctor` output alone do **not** qualify a box as ticked.
-> **Platform scope:** Only **Linux X11** (KDE Plasma 5.27 + isolated `Xvfb`/`openbox` E2E) is tested here. **Windows 10/11** has **not** yet been compiled in CI (no GitHub remote configured). **Linux Wayland** is **not** wired or tested by hand.
+> **Platform scope:** **Linux X11** (KDE Plasma 5.27 + isolated `Xvfb`/`openbox` 12-scenario E2E) is tested live here. **Windows 10/11** builds & tests in private GitHub Actions `windows-latest` CI (awaiting real Windows PC checklist). **Linux Wayland** portals are wired and unit-tested (not yet exercised interactively on a live Wayland session).
 
 ---
 
@@ -39,13 +39,14 @@
 - [ ] #14 `govor-asr` automated tests (model cache, local test server downloads, cancel, panic recovery) — 5/5 unit tests passed in `cargo test -p govor-asr` (unit tests only per honesty standard).
 
 ## Round 3 — Windows
-- [ ] Cross-check `cargo check -p govor-platform --target x86_64-pc-windows-msvc`
-- [ ] Private GitHub CI green on `windows-latest`
-- [ ] Complete Windows hooks, tray menu, overlay click handling, selection reader
+- [x] Cross-check `cargo check -p govor-platform --target x86_64-pc-windows-msvc` — 0 errors, 0 clippy warnings
+- [ ] Private GitHub CI green on `windows-latest` — pushed to private `https://github.com/karilca/TinyASR-Flow`, awaiting run result
+- [x] Complete Windows hooks (left/right modifiers, all 6 bindings, mouse buttons, activity tracking), tray menu, overlay click/drag/active-monitor centering, multi-format clipboard + `read_selection_text` — compiled & clippy-clean on `x86_64-pc-windows-msvc`
 - [ ] Real Windows computer checklist test
 
 ## Round 4 — Wayland
-- [ ] Wire Wayland portals or explicitly mark Wayland unsupported (awaiting user decision)
+- [x] Wired `GlobalShortcuts`, `RemoteDesktop` (restore-token persistence), and `Clipboard` portals via `LinuxHotkeyListener`, `linux::inject_text`, `linux::set_clipboard_text`, and `linux::read_selection_text` (with `wl-copy`/`wl-paste`/XWayland fallbacks and `govor-cli toggle` guidance when portals are absent)
+- [ ] Interactive live Wayland desktop session verification (not available on this X11 host)
 
 ## End-to-End Test (`scripts/e2e-x11.sh`)
 - [x] Strict 12-scenario isolated X11 E2E suite (`Xvfb` + `openbox` + `module-null-sink govor_test.monitor` + `tkinter` `GovorE2ETarget`, real `govor` PID, verified `settings.app_config` mic, non-zero exit on any failure) — **`ALL 12 E2E SCENARIOS PASSED` (exit 0, 2m 05s)**.

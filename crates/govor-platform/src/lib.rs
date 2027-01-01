@@ -137,7 +137,7 @@ pub fn detect_diagnostics() -> PlatformDiagnostics {
 pub fn set_clipboard_text(text: &str) -> Result<(), PlatformError> {
     #[cfg(target_os = "linux")]
     {
-        linux::x11_inject::set_clipboard_text(text)
+        linux::set_clipboard_text(text)
     }
     #[cfg(target_os = "windows")]
     {
@@ -149,7 +149,7 @@ pub fn set_clipboard_text(text: &str) -> Result<(), PlatformError> {
 pub fn read_selection_text() -> Option<String> {
     #[cfg(target_os = "linux")]
     {
-        linux::x11_inject::read_primary_selection()
+        linux::read_selection_text()
     }
     #[cfg(target_os = "windows")]
     {
