@@ -1,5 +1,6 @@
 pub mod autostart;
 pub mod tray;
+pub mod wayland;
 pub mod x11_hotkeys;
 pub mod x11_inject;
 pub mod x11_overlay;

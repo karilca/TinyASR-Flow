@@ -69,6 +69,8 @@ pub struct Orchestrator {
     pub show_window_requested: bool,
     pub undo_deadline: Option<Instant>,
     pub warning_text: Option<String>,
+    pub recovered_count: usize,
+    pending_retry_ids: std::collections::HashSet<String>,
 }
 
 impl Orchestrator {
@@ -165,6 +167,8 @@ impl Orchestrator {
             show_window_requested: false,
             undo_deadline: None,
             warning_text: None,
+            recovered_count: 0,
+            pending_retry_ids: std::collections::HashSet::new(),
         };
 
         this.refresh_manifest_async(false);
@@ -303,6 +307,47 @@ impl Orchestrator {
         if let Err(e) = govor_platform::inject_text(&self.last_dictation, false) {
             self.last_error = Some(e.to_string());
         }
+    }
+
+    /// Re-runs offline transcription on a saved/recovered WAV file for a History entry.
+    pub fn retry_history_entry(&mut self, entry_id: &str, audio_path: &str, lang: &str) {
+        let Ok((asr_path, vad_path, para_path)) =
+            self.model_manager.resolve_local_paths(&self.manifest, lang)
+        else {
+            self.last_error = Some(format!(
+                "Model for {} is not downloaded yet.",
+                lang.to_ascii_uppercase()
+            ));
+            return;
+        };
+        let samples = match govor_audio::read_wav_16k_mono(std::path::Path::new(audio_path)) {
+            Ok(s) => s,
+            Err(e) => {
+                self.last_error = Some(format!("Could not read saved recording: {e}"));
+                return;
+            }
+        };
+        let context_phrases: Vec<String> = self
+            .store
+            .list_dictionary()
+            .unwrap_or_default()
+            .into_iter()
+            .take(64)
+            .map(|d| d.write_as)
+            .collect();
+        self.pending_retry_ids.insert(entry_id.to_string());
+        self.status_banner = format!("Retrying in {}…", lang.to_ascii_uppercase());
+        self.asr.send(AsrCommand::TranscribeOffline(
+            govor_asr::TranscribeOfflineRequest {
+                id: entry_id.to_string(),
+                lang: lang.to_string(),
+                samples,
+                context_phrases,
+                asr_path,
+                vad_path,
+                para_path,
+            },
+        ));
     }
 
     pub fn trigger_input(&mut self, event: InputEvent) {
@@ -690,12 +735,23 @@ impl Orchestrator {
                     self.sync_overlay();
                 }
                 AsrEvent::Completed(res) => {
+                    let pipeline = run_basic_pipeline(&res.words);
+                    if self.pending_retry_ids.remove(&res.id) {
+                        let _ = self
+                            .store
+                            .update_history_text(&res.id, &pipeline.final_text);
+                        if !pipeline.final_text.trim().is_empty() {
+                            self.last_dictation = pipeline.final_text;
+                        }
+                        self.status_banner = "Retry complete".to_string();
+                        self.live_preview_text.clear();
+                        continue;
+                    }
                     let duration_ms = self
                         .active_started_at
                         .take()
                         .map(|t| t.elapsed().as_millis() as u64)
                         .unwrap_or(0);
-                    let pipeline = run_basic_pipeline(&res.words);
                     let audio_path = self.active_audio_path.take();
                     if res.language_confident {
                         self.config.last_confident_language = res.language.clone();

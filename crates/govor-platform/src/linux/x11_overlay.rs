@@ -121,7 +121,8 @@ fn overlay_loop(
         ),
     };
 
-    let Ok(win) = conn.generate_id() else {
+    let win = conn.generate_id();
+    let Ok(win) = win else {
         return;
     };
     let mut cur_view = OverlayView::Hidden;

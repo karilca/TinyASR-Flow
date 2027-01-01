@@ -101,7 +101,8 @@ fn main() -> Result<()> {
     let config = store.load_config()?;
     let _ = store.apply_retention(config.retention);
 
-    let orch = orchestrator::Orchestrator::new(store, config, ipc_rx)?;
+    let mut orch = orchestrator::Orchestrator::new(store, config, ipc_rx)?;
+    orch.recovered_count = recovered;
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)

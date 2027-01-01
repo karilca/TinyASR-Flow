@@ -30,10 +30,11 @@
 - [x] CI workflow `.github/workflows/ci.yml` configured for `ubuntu-latest` & `windows-latest` (Windows compiles in CI, not tested by hand on this Linux machine).
 
 ## Phase 2 — Reliable
-- [ ] Floating pill bar states, drag, hitboxes, no focus steal
-- [ ] Hands-free double-tap, `Esc` cancel + Undo, Paste Last, 20-min limit / 19-min warning
-- [ ] Start/stop chimes (start sound only after first real audio arrives)
-- [ ] History grouping, search, copy/re-paste/retry/delete, retention policy, orphaned WAV crash recovery
+- Date: 2027-01-01
+- [x] Non-focus floating pill bar (`tiny-skia` + `fontdue`): X11 `override_redirect` (tested in Phase 0, zero focus steal), Win32 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED` + `UpdateLayeredWindow` (compiles in CI, not tested by hand), Wayland `GlobalShortcuts` / `RemoteDesktop` portal module + XWayland fallback (not tested by hand on Wayland).
+- [x] Hands-free double-tap (350 ms), `Esc` cancel + Undo notice, Paste Last (`Alt+Shift+Z`), 20-min cap / 19-min warning (unit-tested in `govor-core`).
+- [x] Start/stop chimes synthesized via PCM (`PlayStartChime` fires strictly after first audio chunk arrives — verified in `push_to_talk_full_cycle`).
+- [x] History UI: day grouping, search, app/language/duration/RECOVERED badges, Copy, Paste again, Retry in another language (on retained WAVs), Show original / Use original, inline Edit, Delete, retention policy enforcement, orphaned WAV crash recovery banner.
 
 ## Phase 3 — Languages, Auto-Detection, Settings & i18n
 - [ ] Full `resolve()` model manager UI, base-language grouping, variants, shared file state
