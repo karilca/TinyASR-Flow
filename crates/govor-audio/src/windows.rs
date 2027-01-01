@@ -9,13 +9,16 @@ use crate::{AudioChunk, AudioDevice, AudioError, synthesize_chime};
 
 pub fn list_input_devices() -> Result<Vec<AudioDevice>, AudioError> {
     let host = cpal::default_host();
-    let default_name = host.default_input_device().and_then(|d| d.name().ok());
+    let default_name = host
+        .default_input_device()
+        .and_then(|d| d.description().ok().map(|desc| desc.name().to_string()));
     let devices = host
         .input_devices()
         .map_err(|e| AudioError::Unavailable(e.to_string()))?;
     let mut out = Vec::new();
     for dev in devices {
-        if let Ok(name) = dev.name() {
+        if let Ok(desc) = dev.description() {
+            let name = desc.name().to_string();
             let is_default = default_name.as_deref() == Some(name.as_str());
             out.push(AudioDevice {
                 id: name.clone(),
@@ -38,12 +41,12 @@ pub fn play_chime(is_start: bool) {
             let Ok(config) = dev.default_output_config() else {
                 return;
             };
-            let sr = config.sample_rate().0;
+            let sr = config.sample_rate();
             let ch = config.channels() as usize;
             let samples = synthesize_chime(is_start, sr);
             let mut pos = 0usize;
             if let Ok(stream) = dev.build_output_stream(
-                &config.into(),
+                config.into(),
                 move |data: &mut [f32], _| {
                     for frame in data.chunks_mut(ch) {
                         let s = samples.get(pos).copied().unwrap_or(0.0);
@@ -81,7 +84,10 @@ impl AudioCapture {
                     host.input_devices()
                         .ok()
                         .and_then(|mut it| {
-                            it.find(|d| d.name().ok().as_deref() == Some(wanted.as_str()))
+                            it.find(|d| {
+                                d.description()
+                                    .is_ok_and(|desc| desc.name() == wanted.as_str())
+                            })
                         })
                         .or_else(|| host.default_input_device())
                 } else {
@@ -95,12 +101,12 @@ impl AudioCapture {
                     let _ = ready_tx.send(Err("Could not read microphone format".to_string()));
                     return;
                 };
-                let sr = config.sample_rate().0;
+                let sr = config.sample_rate();
                 let ch = config.channels() as usize;
                 let tx_data = chunks_tx.clone();
                 let tx_err = chunks_tx;
                 let stream = match device.build_input_stream(
-                    &config.into(),
+                    config.into(),
                     move |data: &[f32], _| {
                         let mono = downmix_to_mono(data, ch);
                         let resampled = resample_to_16k(&mono, sr);
