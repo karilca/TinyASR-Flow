@@ -71,6 +71,8 @@ pub struct Orchestrator {
     pub warning_text: Option<String>,
     pub recovered_count: usize,
     pending_retry_ids: std::collections::HashSet<String>,
+    mic_test_capture: Option<AudioCapture>,
+    pub mic_test_level: f32,
 }
 
 impl Orchestrator {
@@ -169,6 +171,8 @@ impl Orchestrator {
             warning_text: None,
             recovered_count: 0,
             pending_retry_ids: std::collections::HashSet::new(),
+            mic_test_capture: None,
+            mic_test_level: 0.0,
         };
 
         this.refresh_manifest_async(false);
@@ -190,6 +194,67 @@ impl Orchestrator {
                 };
                 if let Ok(entries) = rt.block_on(mgr.fetch_manifest(force)) {
                     let _ = tx.send(entries);
+                }
+            });
+    }
+
+    pub fn start_mic_test(&mut self) {
+        self.stop_mic_test();
+        if let Ok(cap) = AudioCapture::start(self.config.microphone_id.clone()) {
+            self.mic_test_capture = Some(cap);
+        }
+    }
+
+    pub fn stop_mic_test(&mut self) {
+        if let Some(cap) = self.mic_test_capture.take() {
+            cap.stop();
+        }
+        self.mic_test_level = 0.0;
+    }
+
+    pub fn is_testing_mic(&self) -> bool {
+        self.mic_test_capture.is_some()
+    }
+
+    pub fn download_lid_model(&mut self) {
+        let mgr = self.model_manager.clone();
+        let entries = self.manifest.clone();
+        let asr = self.asr.clone();
+        let tx = self.dl_tx.clone();
+        let _ = thread::Builder::new()
+            .name("govor-lid-dl".to_string())
+            .spawn(move || {
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    return;
+                };
+                let result = rt.block_on(async {
+                    let list = if entries.is_empty() {
+                        mgr.fetch_manifest(true).await?
+                    } else {
+                        entries
+                    };
+                    let cb_tx = tx.clone();
+                    mgr.ensure_lid_ready(&list, &move |p| {
+                        let _ = cb_tx.send(DownloadUiEvent::Progress(p));
+                    })
+                    .await
+                });
+                match result {
+                    Ok((lid_path, vad_path)) => {
+                        asr.send(AsrCommand::LoadLid { lid_path, vad_path });
+                        let _ = tx.send(DownloadUiEvent::LanguageReady {
+                            lang: "tinylid".to_string(),
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(DownloadUiEvent::Failed {
+                            lang: "tinylid".to_string(),
+                            error: e.to_string(),
+                        });
+                    }
                 }
             });
     }
@@ -528,6 +593,13 @@ impl Orchestrator {
         // Manifest updates
         while let Ok(entries) = self.manifest_rx.try_recv() {
             self.manifest = entries;
+        }
+
+        // Mic test live meter drain
+        if let Some(ref cap) = self.mic_test_capture {
+            for chunk in cap.receiver().try_iter().flatten() {
+                self.mic_test_level = chunk.rms;
+            }
         }
 
         // Model downloads

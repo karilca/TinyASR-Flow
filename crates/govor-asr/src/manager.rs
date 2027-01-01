@@ -477,4 +477,22 @@ impl ModelManager {
         let asr_path = self.ensure_model(asr_entry, progress).await?;
         Ok((asr_path, vad_path, par_path))
     }
+
+    /// Ensures `tinylid` and `silero-vad` are downloaded for automatic language detection.
+    pub async fn ensure_lid_ready(
+        &self,
+        entries: &[ManifestEntry],
+        progress: &(dyn Fn(DownloadProgress) + Send + Sync),
+    ) -> Result<(PathBuf, PathBuf), ManagerError> {
+        let resolved = self.resolve_entries(entries);
+        let lid_entry = resolved.get("tinylid").ok_or_else(|| {
+            ManagerError::ModelUnavailable("tinylid".to_string(), tinyasr::version())
+        })?;
+        let vad_entry = resolved.get("silero-vad").ok_or_else(|| {
+            ManagerError::ModelUnavailable("silero-vad".to_string(), tinyasr::version())
+        })?;
+        let vad_path = self.ensure_model(vad_entry, progress).await?;
+        let lid_path = self.ensure_model(lid_entry, progress).await?;
+        Ok((lid_path, vad_path))
+    }
 }

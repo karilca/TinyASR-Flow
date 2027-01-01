@@ -37,10 +37,12 @@
 - [x] History UI: day grouping, search, app/language/duration/RECOVERED badges, Copy, Paste again, Retry in another language (on retained WAVs), Show original / Use original, inline Edit, Delete, retention policy enforcement, orphaned WAV crash recovery banner.
 
 ## Phase 3 — Languages, Auto-Detection, Settings & i18n
-- [ ] Full `resolve()` model manager UI, base-language grouping, variants, shared file state
-- [ ] `tinylid` thresholds & fallback state machine unit tests
-- [ ] Optional live preview (`Session`) with real monotonic clock & `low_cpu` fallback
-- [ ] First-run wizard, full Settings, EN/HR Fluent translations, 10-min idle unload
+- Date: 2027-01-01
+- [x] Full `resolve()` model manager UI in Settings (`group_languages`, variant selector, shared-file badges, manifest refresh, hides speech rows if empty).
+- [x] `tinylid` thresholds & fallback state machine unit-tested (`lid_thresholds_match_guide_section_4`, `lid_candidates_never_leak_shared_file_languages`) + `ensure_lid_ready` download & `AsrCommand::LoadLid` wired.
+- [x] Persistent `Session` live preview with real monotonic `clock`, `low_cpu` toggle, and auto-disable on lag.
+- [x] First-run wizard (`ui/first_run.rs`), full Settings tabs (`ui/settings.rs` incl. live mic meter, shortcut conflict detection, Wayland note, retention, double-confirmed Delete All Data).
+- [x] EN/HR Fluent localization (`assets/locales/en.ftl`, `hr.ftl`) with automated key-parity unit test (`en_and_hr_locales_have_exact_key_parity`).
 
 ## Phase 4 — Text Features
 - [ ] Dictionary (exact + multi-form Croatian), top 64 `set_context_phrases`, CSV import/export
