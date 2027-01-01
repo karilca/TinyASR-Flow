@@ -7,7 +7,9 @@ use govor_asr::ModelManager;
 use govor_core::APP_NAME;
 use govor_core::ipc::{IpcCommand, IpcResponse, ipc_socket_name};
 use govor_core::pipeline::run_basic_pipeline;
-use interprocess::local_socket::{GenericFilePath, Stream, ToFsName, traits::Stream as _};
+#[cfg(not(windows))]
+use interprocess::local_socket::{GenericFilePath, ToFsName};
+use interprocess::local_socket::{Stream, traits::Stream as _};
 
 #[derive(Parser)]
 #[command(

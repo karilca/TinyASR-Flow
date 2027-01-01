@@ -12,9 +12,9 @@ use crossbeam_channel::{Sender, unbounded};
 use directories::ProjectDirs;
 use govor_core::APP_NAME;
 use govor_core::ipc::{IpcCommand, IpcResponse, ipc_socket_name};
-use interprocess::local_socket::{
-    GenericFilePath, ListenerOptions, ToFsName, traits::ListenerExt as _,
-};
+#[cfg(not(windows))]
+use interprocess::local_socket::{GenericFilePath, ToFsName};
+use interprocess::local_socket::{ListenerOptions, traits::ListenerExt as _};
 use tracing::{info, warn};
 
 fn spawn_ipc_server(tx: Sender<(IpcCommand, Sender<IpcResponse>)>) {
@@ -33,7 +33,7 @@ fn spawn_ipc_server(tx: Sender<(IpcCommand, Sender<IpcResponse>)>) {
             #[cfg(windows)]
             let Ok(name) = ({
                 use interprocess::local_socket::{GenericNamespaced, ToNsName};
-                sock_name.to_ns_name::<GenericNamespaced>()
+                sock_name.clone().to_ns_name::<GenericNamespaced>()
             }) else {
                 warn!("invalid IPC pipe name");
                 return;
