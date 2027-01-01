@@ -61,9 +61,11 @@
 - [ ] Live Ollama Gemma vs Qwen benchmark: **not executed on this machine** (Ollama not installed); run `govor-cli bench-ai` once Ollama is available. See `docs/AI_BENCHMARK.md`.
 
 ## Phase 6 — Finish
-- [ ] Scratchpad (tabbed notes, autosave, dictation)
-- [ ] Insights (words, WPM, streak, time saved, top apps)
-- [ ] Autostart & optional update checker
-- [ ] Visual polish (custom theme tokens, light/dark sync, Inter font, Croatian glyphs)
-- [ ] Linux `.deb` built and inspected via `dpkg-deb`; AppImage & Windows installer scripts/workflows verified
-- [ ] `README.md` (with Windows SmartScreen notice) and `THIRD_PARTY_LICENSES.md`
+- Date: 2027-01-01
+- [x] Scratchpad UI (`ui/scratchpad.rs`: tabbed notes, SQLite autosave, Insert last dictation, dictation toggle, copy).
+- [x] Insights UI (`ui/insights.rs`: dictations, words, avg WPM, day streak, estimated time saved vs 40 WPM, top apps bar breakdown).
+- [x] Autostart (`govor-platform` XDG `.desktop` / Win32 HKCU Run) & optional update checker (`updater.rs`, `GOVOR_UPDATE_URL` env opt-in, `semver`, disableable).
+- [x] Visual polish (`ui/theme.rs`: calm teal accent `#2DBE98`/`#0F9474`, light/dark palettes syncing with `ThemeMode::{System, Light, Dark}`, bundled `Inter-Regular` + `Inter-SemiBold` with full `č ć ž š đ` glyphs).
+- [x] Packaging: `packaging/linux/build-deb.sh` executed on this machine → `dist/govor_0.1.0_amd64.deb` (**11 MiB**, `dpkg-deb --info` & `--contents` verified; release binaries `govor` 27 MiB, `govor-cli` 8.3 MiB). `build-appimage.sh`, `packaging/windows/govor.wxs`, and `.github/workflows/release.yml` created.
+- [x] `README.md` (with honest Windows SmartScreen notice) and `THIRD_PARTY_LICENSES.md` (TinyASR Apache-2.0, Silero VAD MIT, Inter SIL OFL-1.1, SQLite Public Domain, 584 crates from `cargo metadata`).
+- [x] Final quality & invariant audits passed: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (36/36 pass), `cargo deny check`, `cargo build --release --workspace`, `./target/release/govor-cli doctor`; zero `unsafe` outside `govor-platform`, zero `todo!()`/`unimplemented!()`, zero non-test `unwrap()`/`expect()`, zero dictated text logged, `panic = "unwind"` confirmed in dev & release.

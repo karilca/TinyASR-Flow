@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Govor
+Comment=Local on-device voice dictation powered by TinyASR
+Exec=govor
+Icon=govor
+Terminal=false
+Categories=Utility;Audio;Accessibility;
+StartupWMClass=Govor

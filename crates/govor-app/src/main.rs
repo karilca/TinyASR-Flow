@@ -1,6 +1,7 @@
 mod i18n;
 mod orchestrator;
 mod ui;
+mod updater;
 
 use std::io::{BufRead, BufReader, Write};
 use std::thread;

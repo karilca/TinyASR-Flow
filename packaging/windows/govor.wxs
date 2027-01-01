@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- Per-user installer: requires NO administrator rights (InstallScope="perUser"). -->
+  <Package
+    Name="Govor"
+    Manufacturer="Govor Contributors"
+    Version="0.1.0"
+    UpgradeCode="8F51A4B2-7A9C-4E12-9A6B-12F3C4D5E601"
+    Scope="perUser">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Govor is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="Govor" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="GovorMenuFolder" Name="Govor" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="GovorComponents" Directory="INSTALLFOLDER">
+      <Component Id="GovorExe" Guid="1A2B3C4D-5E6F-4789-90AB-CDEF01234501">
+        <File Id="GovorBinary" Source="..\..\target\release\govor.exe" KeyPath="yes" />
+        <Shortcut
+          Id="GovorStartMenuShortcut"
+          Directory="GovorMenuFolder"
+          Name="Govor"
+          Description="Local voice dictation powered by TinyASR"
+          WorkingDirectory="INSTALLFOLDER"
+          Advertise="no" />
+        <RemoveFolder Id="RemoveGovorMenuFolder" Directory="GovorMenuFolder" On="uninstall" />
+      </Component>
+      <Component Id="GovorCliExe" Guid="1A2B3C4D-5E6F-4789-90AB-CDEF01234502">
+        <File Id="GovorCliBinary" Source="..\..\target\release\govor-cli.exe" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="Govor" Level="1">
+      <ComponentGroupRef Id="GovorComponents" />
+    </Feature>
+  </Package>
+</Wix>

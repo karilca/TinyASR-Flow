@@ -1,0 +1,53 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.95"
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libxkbcommon-dev libgl1-mesa-dev libwayland-dev
+      - name: Build .deb package
+        run: bash packaging/linux/build-deb.sh
+      - name: Build AppDir / AppImage
+        run: bash packaging/linux/build-appimage.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: govor-linux
+          path: dist/*
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.95"
+      - name: Build release binaries
+        run: cargo build --release --workspace
+      - name: Package portable binaries
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/govor.exe dist/Govor-portable.exe
+          Copy-Item target/release/govor-cli.exe dist/govor-cli.exe
+      - name: Build per-user MSI (WiX v4 if installed)
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix
+          wix build packaging/windows/govor.wxs -o dist/Govor-0.1.0-per-user.msi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: govor-windows
+          path: dist/*

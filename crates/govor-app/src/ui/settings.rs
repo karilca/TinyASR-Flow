@@ -378,15 +378,23 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SettingsUiState, i1
             let _ = govor_platform::set_autostart(orch.config.autostart);
             orch.save_config();
         }
-        if ui
-            .checkbox(
-                &mut orch.config.check_updates,
-                i18n.t("settings-check-updates"),
-            )
-            .changed()
-        {
-            orch.save_config();
-        }
+        ui.horizontal(|ui| {
+            if ui
+                .checkbox(
+                    &mut orch.config.check_updates,
+                    i18n.t("settings-check-updates"),
+                )
+                .changed()
+            {
+                orch.save_config();
+            }
+            if orch.config.check_updates && ui.button("Check now").clicked() {
+                orch.check_updates_now();
+            }
+            if !orch.update_status.is_empty() {
+                ui.label(RichText::new(&orch.update_status).small().weak());
+            }
+        });
     });
 
     // 6. Local AI, App Styles & Transforms

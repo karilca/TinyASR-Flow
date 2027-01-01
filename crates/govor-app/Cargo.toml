@@ -25,6 +25,8 @@ egui = { workspace = true }
 fluent-bundle = { workspace = true }
 fslock = { workspace = true }
 interprocess = { workspace = true }
+reqwest = { workspace = true }
+semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sys-locale = { workspace = true }

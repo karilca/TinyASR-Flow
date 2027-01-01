@@ -1981,6 +1981,8 @@ dependencies = [
  "govor-platform",
  "govor-store",
  "interprocess",
+ "reqwest",
+ "semver",
  "serde",
  "serde_json",
  "sys-locale",

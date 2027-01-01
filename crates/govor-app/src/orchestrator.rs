@@ -79,6 +79,9 @@ pub struct Orchestrator {
     pub mic_test_level: f32,
     pub ai_models: Vec<String>,
     pub ai_status: String,
+    pub update_status: String,
+    update_tx: Sender<String>,
+    update_rx: Receiver<String>,
     ai_tx: Sender<AiUiEvent>,
     ai_rx: Receiver<AiUiEvent>,
 }
@@ -164,6 +167,7 @@ impl Orchestrator {
         let (dl_tx, dl_rx) = unbounded();
         let (manifest_tx, manifest_rx) = unbounded();
         let (ai_tx, ai_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
 
         let this = Self {
             store,
@@ -206,6 +210,9 @@ impl Orchestrator {
             mic_test_level: 0.0,
             ai_models: Vec::new(),
             ai_status: "Not checked".to_string(),
+            update_status: String::new(),
+            update_tx,
+            update_rx,
             ai_tx,
             ai_rx,
         };
@@ -249,6 +256,33 @@ impl Orchestrator {
 
     pub fn is_testing_mic(&self) -> bool {
         self.mic_test_capture.is_some()
+    }
+
+    pub fn check_updates_now(&mut self) {
+        if !self.config.check_updates {
+            self.update_status = "Update checks disabled in Settings.".to_string();
+            return;
+        }
+        if let Ok(endpoint) = std::env::var("GOVOR_UPDATE_URL")
+            && !endpoint.trim().is_empty()
+        {
+            let tx = self.update_tx.clone();
+            self.update_status = "Checking for updates…".to_string();
+            let _ = thread::Builder::new()
+                .name("govor-updater".to_string())
+                .spawn(move || {
+                    let msg = match crate::updater::check_for_update_blocking(&endpoint) {
+                        Some((ver, url)) => format!("Update available: v{ver} ({url})"),
+                        None => format!("Up to date (v{}) or offline.", env!("CARGO_PKG_VERSION")),
+                    };
+                    let _ = tx.send(msg);
+                });
+        } else {
+            self.update_status = format!(
+                "v{} installed (set GOVOR_UPDATE_URL to check a release feed).",
+                env!("CARGO_PKG_VERSION")
+            );
+        }
     }
 
     pub fn refresh_ai_models(&mut self) {
@@ -1137,6 +1171,11 @@ impl Orchestrator {
                     self.status_banner = "Models unloaded (idle)".to_string();
                 }
             }
+        }
+
+        // Drain update check results
+        while let Ok(msg) = self.update_rx.try_recv() {
+            self.update_status = msg;
         }
 
         // Drain async AI results
