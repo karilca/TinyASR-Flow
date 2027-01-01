@@ -184,7 +184,7 @@ impl Default for AppConfig {
         );
 
         Self {
-            ui_language: "en".to_string(),
+            ui_language: String::new(),
             selected_languages: vec!["hr".to_string(), "en".to_string()],
             active_language: "hr".to_string(),
             last_confident_language: "hr".to_string(),

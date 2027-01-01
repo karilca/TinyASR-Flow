@@ -13,7 +13,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::core::w;
 
-use crate::PlatformError;
+use crate::{InjectReport, PlatformError};
 
 const CF_UNICODETEXT_ID: u32 = 13;
 
@@ -117,9 +117,9 @@ fn send_unicode_fallback(text: &str) {
     }
 }
 
-pub fn inject_text(text: &str, press_enter: bool) -> Result<(), PlatformError> {
+pub fn inject_text(text: &str, press_enter: bool) -> Result<InjectReport, PlatformError> {
     if text.is_empty() && !press_enter {
-        return Ok(());
+        return Ok(InjectReport::default());
     }
     let saved = read_clipboard_unicode();
     let clip_ok = set_clipboard_text(text).is_ok();
@@ -223,6 +223,15 @@ pub fn inject_text(text: &str, press_enter: bool) -> Result<(), PlatformError> {
         }
     } else {
         send_unicode_fallback(text);
+        return Ok(InjectReport {
+            clipboard_requested: false,
+            target_window: 0,
+            fallback_typed: true,
+        });
     }
-    Ok(())
+    Ok(InjectReport {
+        clipboard_requested: true,
+        target_window: 0,
+        fallback_typed: false,
+    })
 }

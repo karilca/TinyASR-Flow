@@ -18,7 +18,7 @@ pub fn setup_instructions() -> &'static str {
      Dictation works fully without AI.\n\
      To enable Medium/High cleanup, Command Mode, and Transforms:\n\
      1. Install Ollama from https://ollama.com\n\
-     2. Pull a small multilingual model, e.g. `ollama pull gemma3:4b` or `ollama pull qwen3:4b`\n\
+     2. Pull a small multilingual model, e.g. `ollama pull gemma4:e2b`, `ollama pull gemma4:e4b`, or `ollama pull qwen3.5:4b`\n\
      3. Return here and click Refresh models."
 }
 
@@ -255,7 +255,8 @@ mod tests {
                         tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                     }
                     let body = if req.starts_with("GET /v1/models") {
-                        json!({ "data": [{ "id": "gemma3:4b" }, { "id": "qwen3:4b" }] }).to_string()
+                        json!({ "data": [{ "id": "gemma4:e2b" }, { "id": "qwen3.5:4b" }] })
+                            .to_string()
                     } else {
                         json!({
                             "choices": [{ "message": { "content": reply } }]
@@ -297,12 +298,12 @@ mod tests {
         let url_ok = spawn_mock_server("Write a poem about the sea.".into(), 0).await;
         let engine = LocalOpenAiEngine::new(AiConfig {
             endpoint: url_ok,
-            model: "gemma3:4b".into(),
+            model: "gemma4:e2b".into(),
             allow_remote: false,
         })
         .unwrap();
         let models = engine.list_models().await.unwrap();
-        assert_eq!(models, vec!["gemma3:4b", "qwen3:4b"]);
+        assert_eq!(models, vec!["gemma4:e2b", "qwen3.5:4b"]);
 
         let cleaned = engine
             .cleanup(
@@ -347,7 +348,7 @@ mod tests {
         let url = spawn_mock_server("Prevedeni tekst.".into(), 0).await;
         let engine = LocalOpenAiEngine::new(AiConfig {
             endpoint: url,
-            model: "qwen3:4b".into(),
+            model: "qwen3.5:4b".into(),
             allow_remote: false,
         })
         .unwrap();

@@ -1,11 +1,12 @@
 pub mod autostart;
+pub mod cursor;
 pub mod tray;
 pub mod wayland;
 pub mod x11_hotkeys;
 pub mod x11_inject;
 pub mod x11_overlay;
 
-use crate::{ActiveAppInfo, PlatformDiagnostics, PlatformError};
+use crate::{ActiveAppInfo, InjectReport, PlatformDiagnostics, PlatformError};
 
 pub fn is_wayland() -> bool {
     std::env::var("XDG_SESSION_TYPE")
@@ -28,20 +29,31 @@ pub fn probe_portals() -> Vec<String> {
         Err(_) => return found,
     };
     rt.block_on(async {
-        if ashpd::desktop::global_shortcuts::GlobalShortcuts::new()
-            .await
-            .is_ok()
-        {
-            found.push("GlobalShortcuts".to_string());
-        }
-        if ashpd::desktop::remote_desktop::RemoteDesktop::new()
-            .await
-            .is_ok()
-        {
-            found.push("RemoteDesktop".to_string());
-        }
-        if ashpd::desktop::clipboard::Clipboard::new().await.is_ok() {
-            found.push("Clipboard".to_string());
+        let Ok(conn) = zbus::Connection::session().await else {
+            return;
+        };
+        let Ok(props) = zbus::Proxy::new(
+            &conn,
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.DBus.Properties",
+        )
+        .await
+        else {
+            return;
+        };
+        for (iface, label) in [
+            ("org.freedesktop.portal.GlobalShortcuts", "GlobalShortcuts"),
+            ("org.freedesktop.portal.RemoteDesktop", "RemoteDesktop"),
+            ("org.freedesktop.portal.Clipboard", "Clipboard"),
+        ] {
+            if let Ok(val) = props
+                .call::<_, _, zbus::OwnedVariant>("Get", &(iface, "version"))
+                .await
+                && u32::try_from(&val).ok().is_some_and(|v| v >= 1)
+            {
+                found.push(label.to_string());
+            }
         }
     });
     found
@@ -154,6 +166,7 @@ pub fn active_app_info() -> ActiveAppInfo {
         return ActiveAppInfo {
             app_id: String::new(),
             window_title: String::new(),
+            window_id: 0,
             is_terminal: false,
             available: false,
         };
@@ -161,6 +174,6 @@ pub fn active_app_info() -> ActiveAppInfo {
     x11_inject::active_app_info().unwrap_or_default()
 }
 
-pub fn inject_text(text: &str, press_enter: bool) -> Result<(), PlatformError> {
+pub fn inject_text(text: &str, press_enter: bool) -> Result<InjectReport, PlatformError> {
     x11_inject::inject_text(text, press_enter)
 }

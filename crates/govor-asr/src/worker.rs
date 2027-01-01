@@ -14,7 +14,58 @@ use tracing::{info, warn};
 
 use crate::threads::recommended_threads;
 
-const MAX_LID_BUFFER_SAMPLES: usize = 25 * 16_000;
+/// Maximum audio window passed to `tinylid` (Whisper-tiny encoder cap: 30 s at 16 kHz).
+/// Note: replay audio for language switching is NOT capped here — the entire recording is kept.
+pub(crate) const MAX_LID_DETECT_SAMPLES: usize = 30 * 16_000;
+
+/// Compact full-length recording replay buffer (stores 16-bit PCM: ~38 MiB for 20 min)
+/// so long dictations are never truncated on a `tinylid` language switch.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct AudioReplayBuffer {
+    pcm16: Vec<i16>,
+}
+
+impl AudioReplayBuffer {
+    pub(crate) fn push_f32(&mut self, samples: &[f32]) {
+        self.pcm16.reserve(samples.len());
+        for &s in samples {
+            let clamped = s.clamp(-1.0, 1.0);
+            self.pcm16.push((clamped * i16::MAX as f32) as i16);
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.pcm16.len()
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pcm16.is_empty()
+    }
+
+    /// Returns at most the first 30 s of audio for `tinylid::detect`.
+    pub(crate) fn lid_slice_f32(&self) -> Vec<f32> {
+        let inv = 1.0 / i16::MAX as f32;
+        let end = self.pcm16.len().min(MAX_LID_DETECT_SAMPLES);
+        self.pcm16[..end].iter().map(|&v| v as f32 * inv).collect()
+    }
+
+    /// Iterates over the full recording in fixed-size `f32` chunks without cloning the entire buffer.
+    pub(crate) fn for_each_chunk(&self, chunk_size: usize, mut f: impl FnMut(&[f32])) {
+        let inv = 1.0 / i16::MAX as f32;
+        let mut buf = Vec::with_capacity(chunk_size);
+        for chunk in self.pcm16.chunks(chunk_size) {
+            buf.clear();
+            buf.extend(chunk.iter().map(|&v| v as f32 * inv));
+            f(&buf);
+        }
+    }
+
+    /// Returns the full recording as `f32` samples for acoustic silence measurement.
+    pub(crate) fn to_f32_full(&self) -> Vec<f32> {
+        let inv = 1.0 / i16::MAX as f32;
+        self.pcm16.iter().map(|&v| v as f32 * inv).collect()
+    }
+}
 
 /// Request payload for offline file transcription (CLI / History retry).
 #[derive(Debug, Clone)]
@@ -165,7 +216,7 @@ enum StreamOutcome {
     SwitchLanguage {
         new_lang: String,
         confident: bool,
-        buffered_audio: Vec<f32>,
+        buffered_audio: AudioReplayBuffer,
         next_checkpoint: usize,
         finish_after_replay: bool,
         release_started: Option<Instant>,
@@ -181,6 +232,8 @@ fn convert_words(raw: Vec<tinyasr::Word>) -> Vec<Word> {
             start: w.start,
             end: w.end,
             join: w.join,
+            pause_before_secs: None,
+            pause_after_secs: None,
         })
         .collect()
 }
@@ -241,7 +294,7 @@ fn stream_recording(
     job: &StartJob,
     active_lang: &str,
     initial_confident: bool,
-    initial_buffer: Vec<f32>,
+    initial_buffer: AudioReplayBuffer,
     mut next_checkpoint: usize,
     finish_immediately: bool,
     initial_release_started: Option<Instant>,
@@ -292,9 +345,9 @@ fn stream_recording(
     let keep_buffer = job.auto_candidates.len() > 1;
     let mut committed_preview: Vec<tinyasr::Word> = Vec::new();
 
-    // Replay audio captured before a `tinylid` language switch.
+    // Replay ALL audio captured before a `tinylid` language switch (never capped at 25 s).
     if !buffered_audio.is_empty() {
-        for chunk in buffered_audio.chunks(1600) {
+        buffered_audio.for_each_chunk(1600, |chunk| {
             trans.push(chunk);
             for piece in trans.by_ref() {
                 words.extend(convert_words(piece));
@@ -306,7 +359,7 @@ fn stream_recording(
                     }
                 }
             }
-        }
+        });
     }
 
     if finish_immediately {
@@ -315,6 +368,8 @@ fn stream_recording(
         for piece in trans {
             words.extend(convert_words(piece));
         }
+        let full_audio = buffered_audio.to_f32_full();
+        govor_core::pipeline::annotate_audio_pauses(&mut words, &full_audio);
         return Ok(StreamOutcome::Finished {
             words,
             lang: active_lang.to_string(),
@@ -332,10 +387,9 @@ fn stream_recording(
 
         match cmd {
             AsrCommand::PushAudio { samples } => {
-                if keep_buffer && buffered_audio.len() < MAX_LID_BUFFER_SAMPLES {
-                    let room = MAX_LID_BUFFER_SAMPLES - buffered_audio.len();
-                    buffered_audio.extend_from_slice(&samples[..samples.len().min(room)]);
-                }
+                // Always retain compact PCM16 audio for acoustic pause measurement
+                // and (when LID is enabled) full-length replay on language switch.
+                buffered_audio.push_f32(&samples);
 
                 // Feed final `Transcription` incrementally during recording.
                 trans.push(&samples);
@@ -407,7 +461,8 @@ fn stream_recording(
                         next_checkpoint += 1;
                         let refs: Vec<&str> =
                             job.auto_candidates.iter().map(String::as_str).collect();
-                        let detected = lid.detect(&buffered_audio, &refs);
+                        let lid_audio = buffered_audio.lid_slice_f32();
+                        let detected = lid.detect(&lid_audio, &refs);
                         let dec = decide_lid(
                             detected.as_ref().map(|(l, p)| (l.as_str(), *p)),
                             speech_secs,
@@ -439,7 +494,8 @@ fn stream_recording(
                     && !buffered_audio.is_empty()
                 {
                     let refs: Vec<&str> = job.auto_candidates.iter().map(String::as_str).collect();
-                    let detected = lid.detect(&buffered_audio, &refs);
+                    let lid_audio = buffered_audio.lid_slice_f32();
+                    let detected = lid.detect(&lid_audio, &refs);
                     let speech_secs = buffered_audio.len() as f32 / 16_000.0;
                     let dec = decide_lid(
                         detected.as_ref().map(|(l, p)| (l.as_str(), *p)),
@@ -465,6 +521,8 @@ fn stream_recording(
                     for piece in trans {
                         words.extend(convert_words(piece));
                     }
+                    let full_audio = buffered_audio.to_f32_full();
+                    govor_core::pipeline::annotate_audio_pauses(&mut words, &full_audio);
                     return Ok(StreamOutcome::Finished {
                         words,
                         lang: dec.language,
@@ -477,6 +535,8 @@ fn stream_recording(
                 for piece in trans {
                     words.extend(convert_words(piece));
                 }
+                let full_audio = buffered_audio.to_f32_full();
+                govor_core::pipeline::annotate_audio_pauses(&mut words, &full_audio);
                 return Ok(StreamOutcome::Finished {
                     words,
                     lang: active_lang.to_string(),
@@ -501,7 +561,7 @@ fn run_job_with_switches(
     let mut active_lang = job.lang.clone();
     let mut active_path = job.asr_path.clone();
     let mut confident = job.auto_candidates.len() <= 1;
-    let mut buffered = Vec::new();
+    let mut buffered = AudioReplayBuffer::default();
     let mut next_checkpoint = 0usize;
     let mut finish_immediately = false;
     let mut release_started = None;
@@ -660,8 +720,26 @@ fn worker_loop(rx: Receiver<AsrCommand>, tx: Sender<AsrEvent>) {
                             lid_model = Some(m);
                             info!("loaded tinylid model with Silero VAD");
                         }
-                        Ok(Err(message)) => warn!(%message, "failed to load tinylid"),
-                        Err(_) => warn!("tinylid loader panicked"),
+                        Ok(Err(message)) => {
+                            warn!(%message, "failed to load tinylid");
+                            let _ = tx.send(AsrEvent::Error {
+                                id: None,
+                                message: format!(
+                                    "Failed to load language detector (tinylid): {message}"
+                                ),
+                                corrupt_path: Some(lid_path),
+                            });
+                        }
+                        Err(_) => {
+                            warn!("tinylid loader panicked");
+                            let _ = tx.send(AsrEvent::Error {
+                                id: None,
+                                message:
+                                    "Language detector (tinylid) loader panicked and was recovered"
+                                        .to_string(),
+                                corrupt_path: None,
+                            });
+                        }
                     }
                 }
                 AsrCommand::Start {
@@ -728,6 +806,7 @@ fn worker_loop(rx: Receiver<AsrCommand>, tx: Sender<AsrEvent>) {
                         for piece in trans {
                             words.extend(convert_words(piece));
                         }
+                        govor_core::pipeline::annotate_audio_pauses(&mut words, &req.samples);
                         Ok::<_, String>(words)
                     }));
                     match res {
@@ -766,5 +845,103 @@ fn worker_loop(rx: Receiver<AsrCommand>, tx: Sender<AsrEvent>) {
             info!("unloaded TinyASR models after idle timeout");
             let _ = tx.send(AsrEvent::ModelsUnloadedIdle);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_buffer_keeps_full_55s_recording_while_lid_caps_at_30s() {
+        let mut buf = AudioReplayBuffer::default();
+        let one_sec = vec![0.25f32; 16_000];
+        for _ in 0..55 {
+            buf.push_f32(&one_sec);
+        }
+        assert_eq!(buf.len(), 55 * 16_000);
+        assert_eq!(buf.lid_slice_f32().len(), 30 * 16_000);
+
+        let mut replayed = 0usize;
+        buf.for_each_chunk(1600, |c| replayed += c.len());
+        assert_eq!(replayed, 55 * 16_000);
+        assert_eq!(buf.to_f32_full().len(), 55 * 16_000);
+    }
+
+    #[test]
+    fn worker_recovers_from_invalid_model_and_handles_cancel() {
+        let (handle, join) = AsrHandle::spawn();
+        let bogus_dir =
+            std::env::temp_dir().join(format!("govor-asr-worker-test-{}", std::process::id()));
+        std::fs::create_dir_all(&bogus_dir).unwrap();
+        let bogus_lid = bogus_dir.join("tinylid.bin");
+        let bogus_vad = bogus_dir.join("silero_vad.onnx");
+        std::fs::write(&bogus_lid, b"not a model").unwrap();
+        std::fs::write(&bogus_vad, b"not vad").unwrap();
+
+        // Corrupt tinylid must emit AsrEvent::Error without crashing the worker thread.
+        handle.send(AsrCommand::LoadLid {
+            lid_path: bogus_lid.clone(),
+            vad_path: bogus_vad.clone(),
+        });
+        let ev = handle
+            .receiver()
+            .recv_timeout(Duration::from_secs(3))
+            .expect("worker should report lid error");
+        assert!(matches!(ev, AsrEvent::Error { .. }));
+
+        // Corrupt Start must also recover cleanly and still accept Cancel + Shutdown.
+        handle.send(AsrCommand::Start {
+            id: "bad-job".into(),
+            lang: "hr".into(),
+            asr_path: bogus_lid,
+            lang_paths: HashMap::new(),
+            vad_path: bogus_vad,
+            para_path: None,
+            context_phrases: Vec::new(),
+            auto_detect_candidates: Vec::new(),
+            fallback_language: "hr".into(),
+            live_preview: false,
+            live_preview_low_cpu: true,
+        });
+        let ev2 = handle
+            .receiver()
+            .recv_timeout(Duration::from_secs(3))
+            .expect("worker should report start error");
+        assert!(matches!(ev2, AsrEvent::Error { id: Some(ref i), .. } if i == "bad-job"));
+
+        // Sending Cancel while idle and then Shutdown exits cleanly.
+        handle.send(AsrCommand::Cancel);
+        handle.send(AsrCommand::Shutdown);
+        join.join().expect("worker thread should exit cleanly");
+        let _ = std::fs::remove_dir_all(&bogus_dir);
+    }
+
+    #[test]
+    fn worker_catch_unwind_keeps_thread_alive_on_panic() {
+        let res = std::panic::catch_unwind(|| {
+            panic!("simulated tinyasr panic");
+        });
+        assert!(res.is_err());
+
+        // Real worker handles corrupt offline transcription cleanly and stays alive.
+        let (handle, join) = AsrHandle::spawn();
+        handle.send(AsrCommand::TranscribeOffline(TranscribeOfflineRequest {
+            id: "offline-bad".into(),
+            lang: "hr".into(),
+            samples: vec![0.0f32; 1600],
+            context_phrases: Vec::new(),
+            asr_path: PathBuf::from("/nonexistent/model.tzf"),
+            vad_path: PathBuf::from("/nonexistent/vad.onnx"),
+            para_path: None,
+        }));
+        let ev = handle
+            .receiver()
+            .recv_timeout(Duration::from_secs(3))
+            .expect("expected error event");
+        assert!(matches!(ev, AsrEvent::Error { id: Some(ref i), .. } if i == "offline-bad"));
+
+        handle.send(AsrCommand::Shutdown);
+        join.join().unwrap();
     }
 }

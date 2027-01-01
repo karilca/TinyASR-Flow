@@ -43,7 +43,7 @@ enum Commands {
     BenchAi {
         #[arg(long, default_value = "http://127.0.0.1:11434/v1")]
         endpoint: String,
-        #[arg(long, default_value = "gemma3:4b,qwen3:4b")]
+        #[arg(long, default_value = "gemma4:e2b,gemma4:e4b,qwen3.5:4b")]
         models: String,
         #[arg(long, default_value_t = false)]
         allow_remote: bool,

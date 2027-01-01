@@ -1,11 +1,13 @@
+use std::sync::{Arc, Mutex};
+
 use egui::{Color32, RichText, TextEdit, Ui};
+use govor_core::config::AppConfig;
 use govor_core::pipeline::{
     DictEntry as CoreDictEntry, export_dictionary_csv, import_dictionary_csv,
 };
-use govor_store::DictionaryEntry;
+use govor_store::{DictionaryEntry, Store};
 
 use crate::i18n::I18n;
-use crate::orchestrator::Orchestrator;
 
 #[derive(Default)]
 pub struct DictionaryUiState {
@@ -16,24 +18,30 @@ pub struct DictionaryUiState {
     pub csv_status: String,
 }
 
-pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut DictionaryUiState, i18n: &I18n) {
+pub fn render(
+    ui: &mut Ui,
+    store: &Arc<Mutex<Store>>,
+    config: &AppConfig,
+    st: &mut DictionaryUiState,
+    i18n: &I18n,
+) {
     if st.new_lang.is_empty() {
-        st.new_lang = orch.config.active_language.clone();
+        st.new_lang = config.active_language.clone();
     }
 
     ui.group(|ui| {
-        ui.label(RichText::new("Add dictionary entry").strong());
+        ui.label(RichText::new(i18n.t("label-dict-add")).strong());
         ui.horizontal(|ui| {
-            ui.label("Write as:");
+            ui.label(i18n.t("label-dict-write-as"));
             ui.add(
                 TextEdit::singleline(&mut st.new_write_as)
-                    .hint_text("e.g. Zagreb")
+                    .hint_text("Zagreb")
                     .desired_width(150.0),
             );
-            ui.label("Heard as (comma-separated):");
+            ui.label(i18n.t("label-dict-heard-as"));
             ui.add(
                 TextEdit::singleline(&mut st.new_heard_as)
-                    .hint_text("e.g. zagrib, zagreba")
+                    .hint_text("zagrib, zagreba")
                     .desired_width(220.0),
             );
             if ui.button(i18n.t("action-save")).clicked() && !st.new_write_as.trim().is_empty() {
@@ -43,28 +51,35 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut DictionaryUiState, 
                     .map(|s| s.trim().to_string())
                     .filter(|s| !s.is_empty())
                     .collect();
-                let _ = orch.store.upsert_dictionary(&DictionaryEntry {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    write_as: st.new_write_as.trim().to_string(),
-                    heard_as,
-                    language: st.new_lang.clone(),
-                    uses: 0,
-                });
+                let _ = store
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .upsert_dictionary(&DictionaryEntry {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        write_as: st.new_write_as.trim().to_string(),
+                        heard_as,
+                        language: st.new_lang.clone(),
+                        uses: 0,
+                    });
                 st.new_write_as.clear();
                 st.new_heard_as.clear();
             }
         });
         ui.label(
-            RichText::new("Top 64 entries are also sent to TinyASR as context phrases.")
+            RichText::new(i18n.t("label-dict-context-note"))
                 .small()
                 .weak(),
         );
     });
 
     ui.add_space(6.0);
-    let entries = orch.store.list_dictionary().unwrap_or_default();
+    let entries = store
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .list_dictionary()
+        .unwrap_or_default();
     if entries.is_empty() {
-        ui.label(RichText::new("No dictionary entries yet.").weak());
+        ui.label(RichText::new(i18n.t("label-dict-empty")).weak());
     } else {
         for e in &entries {
             ui.group(|ui| {
@@ -80,7 +95,10 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut DictionaryUiState, 
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(i18n.t("action-delete")).clicked() {
-                            let _ = orch.store.delete_dictionary(&e.id);
+                            let _ = store
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .delete_dictionary(&e.id);
                         }
                     });
                 });
@@ -90,9 +108,9 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut DictionaryUiState, 
 
     ui.add_space(8.0);
     ui.group(|ui| {
-        ui.label(RichText::new("CSV Import / Export").strong());
+        ui.label(RichText::new(i18n.t("label-dict-csv")).strong());
         ui.horizontal(|ui| {
-            if ui.button("Export to box").clicked() {
+            if ui.button(i18n.t("action-export-csv")).clicked() {
                 let core_list: Vec<CoreDictEntry> = entries
                     .iter()
                     .map(|e| CoreDictEntry {
@@ -110,12 +128,13 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut DictionaryUiState, 
                     Err(e) => st.csv_status = format!("Export failed: {e}"),
                 }
             }
-            if ui.button("Import from box").clicked() {
+            if ui.button(i18n.t("action-import-csv")).clicked() {
                 match import_dictionary_csv(&st.csv_buffer) {
                     Ok(list) => {
                         let count = list.len();
+                        let s = store.lock().unwrap_or_else(|e| e.into_inner());
                         for e in list {
-                            let _ = orch.store.upsert_dictionary(&DictionaryEntry {
+                            let _ = s.upsert_dictionary(&DictionaryEntry {
                                 id: uuid::Uuid::new_v4().to_string(),
                                 write_as: e.write_as,
                                 heard_as: e.heard_as,
@@ -134,7 +153,6 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut DictionaryUiState, 
         });
         ui.add(
             TextEdit::multiline(&mut st.csv_buffer)
-                .hint_text("write_as,heard_as,language\nZagreb,zagrib|zagreba,hr")
                 .desired_rows(4)
                 .desired_width(f32::INFINITY),
         );

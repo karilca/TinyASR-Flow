@@ -24,7 +24,7 @@ pub fn set_autostart(enabled: bool) -> Result<(), PlatformError> {
         .map_err(|e| PlatformError::Other(e.to_string()))?;
         if enabled {
             let exe = std::env::current_exe().map_err(|e| PlatformError::Other(e.to_string()))?;
-            let val = format!("\"{}\"", exe.display());
+            let val = format!("\"{}\" --hidden", exe.display());
             let utf16: Vec<u16> = val.encode_utf16().chain(std::iter::once(0)).collect();
             let bytes = std::slice::from_raw_parts(
                 utf16.as_ptr() as *const u8,

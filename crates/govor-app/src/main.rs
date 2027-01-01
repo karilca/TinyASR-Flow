@@ -4,6 +4,7 @@ mod ui;
 mod updater;
 
 use std::io::{BufRead, BufReader, Write};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use anyhow::{Context, Result};
@@ -92,31 +93,36 @@ fn main() -> Result<()> {
     let (ipc_tx, ipc_rx) = unbounded();
     spawn_ipc_server(ipc_tx);
 
-    let store = govor_store::Store::open_default()?;
-    let recovered = store.recover_orphaned_recordings().unwrap_or(0);
-    if recovered > 0 {
-        info!(
-            recovered,
-            "recovered orphaned recording files from previous run"
-        );
-    }
-    let config = store.load_config()?;
-    let _ = store.apply_retention(config.retention);
+    let start_hidden = std::env::args().any(|a| a == "--hidden");
+    let store = Arc::new(Mutex::new(govor_store::Store::open_default()?));
+    let (recovered, config) = {
+        let s = store.lock().unwrap_or_else(|e| e.into_inner());
+        let recovered = s.recover_orphaned_recordings().unwrap_or(0);
+        if recovered > 0 {
+            info!(
+                recovered,
+                "recovered orphaned recording files from previous run"
+            );
+        }
+        let config = s.load_config()?;
+        let _ = s.apply_retention(config.retention);
+        (recovered, config)
+    };
 
-    let mut orch = orchestrator::Orchestrator::new(store, config, ipc_rx)?;
-    orch.recovered_count = recovered;
+    let handle = orchestrator::spawn_orchestrator(Arc::clone(&store), config, ipc_rx, recovered)?;
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
             .with_inner_size([920.0, 620.0])
-            .with_min_inner_size([680.0, 480.0]),
+            .with_min_inner_size([680.0, 480.0])
+            .with_visible(!start_hidden),
         ..Default::default()
     };
 
     let run_res = eframe::run_native(
         APP_NAME,
         native_options,
-        Box::new(move |cc| Ok(Box::new(ui::GovorApp::new(cc, orch)))),
+        Box::new(move |cc| Ok(Box::new(ui::GovorApp::new(cc, handle, store, start_hidden)))),
     );
     let _ = lock.unlock();
     run_res.map_err(|e| anyhow::anyhow!("UI error: {e}"))

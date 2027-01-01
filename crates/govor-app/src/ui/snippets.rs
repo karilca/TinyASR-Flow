@@ -1,8 +1,9 @@
+use std::sync::{Arc, Mutex};
+
 use egui::{RichText, TextEdit, Ui};
-use govor_store::SnippetEntry;
+use govor_store::{SnippetEntry, Store};
 
 use crate::i18n::I18n;
-use crate::orchestrator::Orchestrator;
 
 #[derive(Default)]
 pub struct SnippetsUiState {
@@ -10,22 +11,18 @@ pub struct SnippetsUiState {
     pub body: String,
 }
 
-pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SnippetsUiState, i18n: &I18n) {
+pub fn render(ui: &mut Ui, store: &Arc<Mutex<Store>>, st: &mut SnippetsUiState, i18n: &I18n) {
     ui.group(|ui| {
-        ui.label(RichText::new("Add snippet (up to 4,000 characters)").strong());
+        ui.label(RichText::new(i18n.t("label-snippet-add")).strong());
         ui.horizontal(|ui| {
-            ui.label("Spoken trigger:");
-            ui.add(
-                TextEdit::singleline(&mut st.trigger)
-                    .hint_text("e.g. moj potpis")
-                    .desired_width(220.0),
-            );
+            ui.label(i18n.t("label-snippet-trigger"));
+            ui.add(TextEdit::singleline(&mut st.trigger).desired_width(220.0));
             let char_count = st.body.chars().count();
             ui.label(RichText::new(format!("{char_count}/4000")).small().weak());
         });
         ui.add(
             TextEdit::multiline(&mut st.body)
-                .hint_text("Expanded verbatim text (line breaks preserved; never altered by AI)…")
+                .hint_text(i18n.t("label-snippet-hint"))
                 .desired_rows(4)
                 .desired_width(f32::INFINITY),
         );
@@ -36,20 +33,27 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SnippetsUiState, i1
             && !st.trigger.trim().is_empty()
             && !st.body.is_empty()
         {
-            let _ = orch.store.upsert_snippet(&SnippetEntry {
-                id: uuid::Uuid::new_v4().to_string(),
-                trigger: st.trigger.trim().to_string(),
-                body: st.body.clone(),
-            });
+            let _ = store
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .upsert_snippet(&SnippetEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    trigger: st.trigger.trim().to_string(),
+                    body: st.body.clone(),
+                });
             st.trigger.clear();
             st.body.clear();
         }
     });
 
     ui.add_space(6.0);
-    let snippets = orch.store.list_snippets().unwrap_or_default();
+    let snippets = store
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .list_snippets()
+        .unwrap_or_default();
     if snippets.is_empty() {
-        ui.label(RichText::new("No snippets saved yet.").weak());
+        ui.label(RichText::new(i18n.t("label-snippet-empty")).weak());
         return;
     }
     for s in snippets {
@@ -63,7 +67,10 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SnippetsUiState, i1
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button(i18n.t("action-delete")).clicked() {
-                        let _ = orch.store.delete_snippet(&s.id);
+                        let _ = store
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .delete_snippet(&s.id);
                     }
                 });
             });

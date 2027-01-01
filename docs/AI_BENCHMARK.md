@@ -3,13 +3,13 @@
 Govor compares small multilingual instruction models running locally via Ollama (`http://127.0.0.1:11434/v1`) using the reproducible CLI harness:
 
 ```bash
-govor-cli bench-ai --endpoint http://127.0.0.1:11434/v1 --models gemma3:4b,qwen3:4b,qwen2.5:3b
+govor-cli bench-ai --endpoint http://127.0.0.1:11434/v1 --models gemma4:e2b,gemma4:e4b,qwen3.5:4b
 ```
 
 ## Candidate Models
-- `gemma3:4b` (Google Gemma 3 4B multilingual instruct)
-- `qwen3:4b` (Alibaba Qwen 3 4B, called with `"think": false`)
-- `qwen2.5:3b` (fallback lightweight 3B option)
+- `gemma4:e2b` (Google Gemma 4 E2B effective 2B multimodal edge model)
+- `gemma4:e4b` (Google Gemma 4 E4B effective 4B multimodal edge model)
+- `qwen3.5:4b` (Alibaba Qwen 3.5 4B, called with `"think": false`)
 
 ## Evaluation Criteria
 Implemented in [benchmark.rs](../crates/govor-ai/src/benchmark.rs) (40 fixed samples: `hr-01`..`hr-20` and `en-01`..`en-20`):

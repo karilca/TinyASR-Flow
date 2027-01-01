@@ -1,10 +1,12 @@
+use std::sync::{Arc, Mutex};
+
 use egui::{Color32, ProgressBar, RichText, TextEdit, Ui};
-use govor_asr::ModelStatus;
-use govor_core::config::{CleanupLevel, RetentionPolicy, ShortcutBinding, ThemeMode};
+use govor_core::config::{AppConfig, CleanupLevel, RetentionPolicy, ShortcutBinding, ThemeMode};
 use govor_core::models_manifest::{group_languages, language_display_name, variant_label};
+use govor_store::Store;
 
 use crate::i18n::I18n;
-use crate::orchestrator::Orchestrator;
+use crate::orchestrator::{OrchestratorHandle, UiCommand, UiModelStatus, UiSnapshot};
 
 #[derive(Default)]
 pub struct SettingsUiState {
@@ -17,7 +19,17 @@ pub struct SettingsUiState {
     pub new_transform_instruction: String,
 }
 
-pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SettingsUiState, i18n: &I18n) {
+#[allow(clippy::too_many_arguments)]
+pub fn render(
+    ui: &mut Ui,
+    store: &Arc<Mutex<Store>>,
+    snap: &UiSnapshot,
+    config: &mut AppConfig,
+    config_dirty: &mut bool,
+    handle: &OrchestratorHandle,
+    st: &mut SettingsUiState,
+    i18n: &I18n,
+) {
     if !st.mics_loaded {
         st.cached_mics = govor_audio::list_input_devices().unwrap_or_default();
         st.mics_loaded = true;
@@ -27,8 +39,7 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SettingsUiState, i1
     ui.group(|ui| {
         ui.label(RichText::new(i18n.t("settings-microphone")).strong());
         ui.horizontal(|ui| {
-            let current = orch
-                .config
+            let current = config
                 .microphone_id
                 .clone()
                 .unwrap_or_else(|| "System default".to_string());
@@ -36,10 +47,10 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SettingsUiState, i1
                 .selected_text(current)
                 .show_ui(ui, |ui| {
                     if ui
-                        .selectable_value(&mut orch.config.microphone_id, None, "System default")
+                        .selectable_value(&mut config.microphone_id, None, "System default")
                         .clicked()
                     {
-                        orch.save_config();
+                        *config_dirty = true;
                     }
                     for d in &st.cached_mics {
                         let label = if d.is_default {
@@ -48,31 +59,28 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SettingsUiState, i1
                             d.name.clone()
                         };
                         if ui
-                            .selectable_value(
-                                &mut orch.config.microphone_id,
-                                Some(d.id.clone()),
-                                label,
-                            )
+                            .selectable_value(&mut config.microphone_id, Some(d.id.clone()), label)
                             .clicked()
                         {
-                            orch.save_config();
+                            *config_dirty = true;
                         }
                     }
                 });
             if ui.button(i18n.t("action-refresh")).clicked() {
                 st.cached_mics = govor_audio::list_input_devices().unwrap_or_default();
             }
-            if orch.is_testing_mic() {
+            if snap.is_testing_mic {
                 if ui.button(i18n.t("settings-stop-test")).clicked() {
-                    orch.stop_mic_test();
+                    handle.send(UiCommand::StopMicTest);
                 }
             } else if ui.button(i18n.t("settings-test-mic")).clicked() {
-                orch.start_mic_test();
+                handle.send(UiCommand::StartMicTest);
             }
         });
-        if orch.is_testing_mic() {
+        if snap.is_testing_mic {
             ui.add(
-                ProgressBar::new((orch.mic_test_level * 8.0).clamp(0.0, 1.0)).text("Input level"),
+                ProgressBar::new((snap.mic_test_level * 8.0).clamp(0.0, 1.0))
+                    .text(i18n.t("label-input-level")),
             );
         }
     });
@@ -87,20 +95,20 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SettingsUiState, i1
                 i18n.t("settings-wayland-mouse-note"),
             );
         }
-        shortcut_row(ui, "Push-to-talk", &mut orch.config.push_to_talk);
+        shortcut_row(ui, "Push-to-talk", &mut config.push_to_talk, i18n);
         if ui
             .checkbox(
-                &mut orch.config.double_tap_hands_free,
-                "Double-tap push-to-talk for Hands-free",
+                &mut config.double_tap_hands_free,
+                i18n.t("label-double-tap-hf"),
             )
             .changed()
         {
-            orch.save_config();
+            *config_dirty = true;
         }
-        shortcut_row(ui, "Command Mode", &mut orch.config.command_mode);
-        shortcut_row(ui, "Paste last dictation", &mut orch.config.paste_last);
+        shortcut_row(ui, "Command Mode", &mut config.command_mode, i18n);
+        shortcut_row(ui, "Paste last dictation", &mut config.paste_last, i18n);
 
-        let conflicts = orch.config.shortcut_conflicts();
+        let conflicts = config.shortcut_conflicts();
         for (a, b) in conflicts {
             ui.colored_label(
                 Color32::from_rgb(235, 92, 92),
@@ -108,7 +116,7 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SettingsUiState, i1
             );
         }
         if ui.button(i18n.t("action-save")).clicked() {
-            orch.save_config();
+            *config_dirty = true;
         }
     });
 
@@ -117,35 +125,35 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SettingsUiState, i1
         ui.horizontal(|ui| {
             ui.label(RichText::new(i18n.t("settings-languages")).strong());
             if ui.button(i18n.t("action-refresh")).clicked() {
-                orch.refresh_manifest_async(true);
+                handle.send(UiCommand::RefreshManifest { force: true });
             }
             if ui
                 .checkbox(
-                    &mut orch.config.auto_detect_language,
+                    &mut config.auto_detect_language,
                     i18n.t("settings-auto-detect"),
                 )
                 .changed()
             {
-                orch.save_config();
-                if orch.config.auto_detect_language {
-                    orch.download_lid_model();
+                *config_dirty = true;
+                if config.auto_detect_language {
+                    handle.send(UiCommand::DownloadLid);
                 }
             }
         });
 
         ui.add(
             TextEdit::singleline(&mut st.lang_filter)
-                .hint_text("Filter languages…")
+                .hint_text(i18n.t("label-filter-languages"))
                 .desired_width(220.0),
         );
 
         let groups = group_languages(
-            &orch.manifest,
+            &snap.manifest,
             govor_asr::lib_version(),
-            &orch.config.selected_languages,
+            &config.selected_languages,
         );
         if groups.is_empty() {
-            ui.label(RichText::new("No compatible speech models available in manifest.").weak());
+            ui.label(RichText::new(i18n.t("label-no-models-manifest")).weak());
         } else {
             let filter = st.lang_filter.trim().to_ascii_lowercase();
             egui::ScrollArea::vertical()
@@ -169,8 +177,7 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SettingsUiState, i1
                             .iter()
                             .find(|v| v.code == active_code)
                             .unwrap_or(&g.variants[0]);
-                        let mut is_selected = orch
-                            .config
+                        let mut is_selected = config
                             .selected_languages
                             .iter()
                             .any(|c| c.eq_ignore_ascii_case(&variant_obj.code));
@@ -178,15 +185,13 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SettingsUiState, i1
                         ui.horizontal(|ui| {
                             if ui.checkbox(&mut is_selected, "").changed() {
                                 if is_selected {
-                                    orch.config
-                                        .selected_languages
-                                        .push(variant_obj.code.clone());
-                                } else if orch.config.selected_languages.len() > 1 {
-                                    orch.config
+                                    config.selected_languages.push(variant_obj.code.clone());
+                                } else if config.selected_languages.len() > 1 {
+                                    config
                                         .selected_languages
                                         .retain(|c| !c.eq_ignore_ascii_case(&variant_obj.code));
                                 }
-                                orch.save_config();
+                                *config_dirty = true;
                             }
                             ui.label(RichText::new(&name).strong());
                             if g.variants.len() > 1 {
@@ -225,30 +230,27 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SettingsUiState, i1
                                     .weak(),
                                 );
                             }
-                            let resolved = orch.model_manager.resolve_entries(&orch.manifest);
-                            let status = resolved
-                                .get(&govor_core::models_manifest::normalize_lang_code(
-                                    &variant_obj.code,
-                                ))
-                                .map(|m| orch.model_manager.status_for(m))
-                                .unwrap_or(ModelStatus::Missing);
-                            match status {
-                                ModelStatus::Ready(_) => {
+                            match snap.model_status(&variant_obj.code) {
+                                UiModelStatus::Ready => {
                                     ui.colored_label(
                                         Color32::from_rgb(45, 190, 152),
                                         i18n.t("label-model-ready"),
                                     );
                                 }
-                                ModelStatus::UpdateAvailable { .. } => {
+                                UiModelStatus::UpdateAvailable => {
                                     if ui.button(i18n.t("label-model-update")).clicked() {
-                                        orch.download_language(variant_obj.code.clone());
+                                        handle.send(UiCommand::DownloadLanguage(
+                                            variant_obj.code.clone(),
+                                        ));
                                     }
                                 }
-                                ModelStatus::Missing => {
-                                    if orch.downloading_lang.is_none()
+                                UiModelStatus::Missing => {
+                                    if snap.downloading_lang.is_none()
                                         && ui.button(i18n.t("action-download")).clicked()
                                     {
-                                        orch.download_language(variant_obj.code.clone());
+                                        handle.send(UiCommand::DownloadLanguage(
+                                            variant_obj.code.clone(),
+                                        ));
                                     }
                                 }
                             }
@@ -256,7 +258,7 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SettingsUiState, i1
                     }
                 });
         }
-        if let Some(ref p) = orch.download_progress {
+        if let Some(ref p) = snap.download_progress {
             let frac = p
                 .total_bytes
                 .filter(|t| *t > 0)
@@ -277,40 +279,40 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SettingsUiState, i1
                 (CleanupLevel::High, "High (AI)"),
             ] {
                 if ui
-                    .selectable_value(&mut orch.config.cleanup_level, lvl, name)
+                    .selectable_value(&mut config.cleanup_level, lvl, name)
                     .changed()
                 {
-                    orch.save_config();
+                    *config_dirty = true;
                 }
             }
         });
         if ui
             .checkbox(
-                &mut orch.config.allow_press_enter_command,
+                &mut config.allow_press_enter_command,
                 i18n.t("settings-press-enter"),
             )
             .changed()
         {
-            orch.save_config();
+            *config_dirty = true;
         }
         if ui
             .checkbox(
-                &mut orch.config.live_preview_enabled,
+                &mut config.live_preview_enabled,
                 i18n.t("settings-live-preview"),
             )
             .changed()
         {
-            orch.save_config();
+            *config_dirty = true;
         }
-        if orch.config.live_preview_enabled
+        if config.live_preview_enabled
             && ui
                 .checkbox(
-                    &mut orch.config.live_preview_low_cpu,
+                    &mut config.live_preview_low_cpu,
                     i18n.t("settings-live-preview-low-cpu"),
                 )
                 .changed()
         {
-            orch.save_config();
+            *config_dirty = true;
         }
     });
 
@@ -318,42 +320,39 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SettingsUiState, i1
     ui.group(|ui| {
         ui.label(RichText::new(i18n.t("settings-sounds")).strong());
         if ui
-            .checkbox(&mut orch.config.play_sounds, i18n.t("settings-play-sounds"))
+            .checkbox(&mut config.play_sounds, i18n.t("settings-play-sounds"))
             .changed()
         {
-            orch.save_config();
+            *config_dirty = true;
         }
         if ui
-            .checkbox(
-                &mut orch.config.show_idle_bar,
-                i18n.t("settings-show-idle-bar"),
-            )
+            .checkbox(&mut config.show_idle_bar, i18n.t("settings-show-idle-bar"))
             .changed()
         {
-            orch.save_config();
+            *config_dirty = true;
         }
         ui.horizontal(|ui| {
             ui.label(i18n.t("settings-idle-unload"));
             if ui
-                .add(egui::DragValue::new(&mut orch.config.idle_unload_minutes).range(0..=120))
+                .add(egui::DragValue::new(&mut config.idle_unload_minutes).range(0..=120))
                 .changed()
             {
-                orch.save_config();
+                *config_dirty = true;
             }
         });
         ui.horizontal(|ui| {
             ui.label(i18n.t("settings-ui-language"));
             if ui
-                .selectable_value(&mut orch.config.ui_language, "en".to_string(), "English")
+                .selectable_value(&mut config.ui_language, "en".to_string(), "English")
                 .changed()
             {
-                orch.save_config();
+                *config_dirty = true;
             }
             if ui
-                .selectable_value(&mut orch.config.ui_language, "hr".to_string(), "Hrvatski")
+                .selectable_value(&mut config.ui_language, "hr".to_string(), "Hrvatski")
                 .changed()
             {
-                orch.save_config();
+                *config_dirty = true;
             }
         });
         ui.horizontal(|ui| {
@@ -363,36 +362,30 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SettingsUiState, i1
                 (ThemeMode::Light, "Light"),
                 (ThemeMode::Dark, "Dark"),
             ] {
-                if ui
-                    .selectable_value(&mut orch.config.theme, t, name)
-                    .changed()
-                {
-                    orch.save_config();
+                if ui.selectable_value(&mut config.theme, t, name).changed() {
+                    *config_dirty = true;
                 }
             }
         });
         if ui
-            .checkbox(&mut orch.config.autostart, i18n.t("settings-autostart"))
+            .checkbox(&mut config.autostart, i18n.t("settings-autostart"))
             .changed()
         {
-            let _ = govor_platform::set_autostart(orch.config.autostart);
-            orch.save_config();
+            let _ = govor_platform::set_autostart(config.autostart);
+            *config_dirty = true;
         }
         ui.horizontal(|ui| {
             if ui
-                .checkbox(
-                    &mut orch.config.check_updates,
-                    i18n.t("settings-check-updates"),
-                )
+                .checkbox(&mut config.check_updates, i18n.t("settings-check-updates"))
                 .changed()
             {
-                orch.save_config();
+                *config_dirty = true;
             }
-            if orch.config.check_updates && ui.button("Check now").clicked() {
-                orch.check_updates_now();
+            if config.check_updates && ui.button(i18n.t("action-check-now")).clicked() {
+                handle.send(UiCommand::CheckUpdates);
             }
-            if !orch.update_status.is_empty() {
-                ui.label(RichText::new(&orch.update_status).small().weak());
+            if !snap.update_status.is_empty() {
+                ui.label(RichText::new(&snap.update_status).small().weak());
             }
         });
     });
@@ -401,74 +394,71 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SettingsUiState, i1
     ui.group(|ui| {
         ui.label(RichText::new(i18n.t("settings-ai")).strong());
         if ui
-            .checkbox(&mut orch.config.ai_enabled, i18n.t("settings-ai-enable"))
+            .checkbox(&mut config.ai_enabled, i18n.t("settings-ai-enable"))
             .changed()
         {
-            orch.save_config();
+            *config_dirty = true;
         }
         ui.horizontal(|ui| {
             ui.label(i18n.t("settings-ai-endpoint"));
             if ui
-                .add(TextEdit::singleline(&mut orch.config.ai_endpoint).desired_width(260.0))
+                .add(TextEdit::singleline(&mut config.ai_endpoint).desired_width(260.0))
                 .changed()
             {
-                orch.save_config();
+                *config_dirty = true;
             }
-            if ui.button("Check Ollama / Refresh").clicked() {
-                orch.refresh_ai_models();
+            if ui.button(i18n.t("action-check-ollama")).clicked() {
+                handle.send(UiCommand::RefreshAiModels);
             }
         });
-        if !govor_ai::is_loopback_endpoint(&orch.config.ai_endpoint) {
+        if !govor_ai::is_loopback_endpoint(&config.ai_endpoint) {
             ui.colored_label(
                 Color32::from_rgb(245, 158, 11),
-                "Non-localhost endpoint detected.",
+                i18n.t("status-non-localhost-warning"),
             );
         }
         if ui
-            .checkbox(
-                &mut orch.config.allow_remote_ai,
-                i18n.t("settings-ai-remote"),
-            )
+            .checkbox(&mut config.allow_remote_ai, i18n.t("settings-ai-remote"))
             .changed()
         {
-            orch.save_config();
+            *config_dirty = true;
         }
         ui.horizontal(|ui| {
             ui.label(i18n.t("settings-ai-model"));
-            if orch.ai_models.is_empty() {
+            if snap.ai_models.is_empty() {
                 if ui
                     .add(
-                        TextEdit::singleline(&mut orch.config.ai_model)
-                            .hint_text("e.g. gemma3:4b")
+                        TextEdit::singleline(&mut config.ai_model)
+                            .hint_text("gemma4:e2b")
                             .desired_width(180.0),
                     )
                     .changed()
                 {
-                    orch.save_config();
+                    *config_dirty = true;
                 }
             } else {
                 egui::ComboBox::from_id_salt("ai_model_combo")
-                    .selected_text(if orch.config.ai_model.is_empty() {
-                        "Select model".to_string()
+                    .selected_text(if config.ai_model.is_empty() {
+                        i18n.t("label-select-model")
                     } else {
-                        orch.config.ai_model.clone()
+                        config.ai_model.clone()
                     })
                     .show_ui(ui, |ui| {
-                        for m in &orch.ai_models {
+                        for m in &snap.ai_models {
                             if ui
-                                .selectable_value(&mut orch.config.ai_model, m.clone(), m)
+                                .selectable_value(&mut config.ai_model, m.clone(), m)
                                 .clicked()
                             {
-                                orch.save_config();
+                                *config_dirty = true;
                             }
                         }
                     });
             }
         });
-        ui.label(RichText::new(&orch.ai_status).small().weak());
+        ui.label(RichText::new(&snap.ai_status).small().weak());
 
         ui.separator();
-        ui.label(RichText::new("App Styles").strong());
+        ui.label(RichText::new(i18n.t("label-app-styles")).strong());
         #[cfg(target_os = "linux")]
         if govor_platform::linux::is_wayland()
             && govor_platform::linux::desktop_name()
@@ -481,7 +471,7 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SettingsUiState, i1
             );
         }
         let mut style_changed = false;
-        for rule in &mut orch.config.style_rules {
+        for rule in &mut config.style_rules {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&rule.group_name).strong());
                 for (st_val, lbl) in [
@@ -497,44 +487,55 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SettingsUiState, i1
             });
         }
         if style_changed {
-            orch.save_config();
+            *config_dirty = true;
         }
 
         ui.separator();
-        ui.label(RichText::new("Transforms").strong());
-        for t in orch.store.list_transforms().unwrap_or_default() {
+        ui.label(RichText::new(i18n.t("label-transforms")).strong());
+        let transforms = store
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .list_transforms()
+            .unwrap_or_default();
+        for t in transforms {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&t.name).strong());
-                if ui.button("Run on selection").clicked() {
-                    orch.run_transform_on_selection(t.instruction.clone());
+                if ui.button(i18n.t("action-run-selection")).clicked() {
+                    handle.send(UiCommand::RunTransform(t.instruction.clone()));
                 }
                 if !t.built_in && ui.button(i18n.t("action-delete")).clicked() {
-                    let _ = orch.store.delete_transform(&t.id);
+                    let _ = store
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .delete_transform(&t.id);
                 }
             });
         }
         ui.horizontal(|ui| {
             ui.add(
                 TextEdit::singleline(&mut st.new_transform_name)
-                    .hint_text("Name")
+                    .hint_text(i18n.t("label-transform-name"))
                     .desired_width(130.0),
             );
             ui.add(
                 TextEdit::singleline(&mut st.new_transform_instruction)
-                    .hint_text("Instruction for selected text…")
+                    .hint_text(i18n.t("label-transform-instruction"))
                     .desired_width(240.0),
             );
             if ui.button(i18n.t("action-save")).clicked()
                 && !st.new_transform_name.trim().is_empty()
                 && !st.new_transform_instruction.trim().is_empty()
             {
-                let _ = orch.store.upsert_transform(&govor_store::TransformEntry {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    name: st.new_transform_name.trim().to_string(),
-                    instruction: st.new_transform_instruction.trim().to_string(),
-                    shortcut: None,
-                    built_in: false,
-                });
+                let _ = store
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .upsert_transform(&govor_store::TransformEntry {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        name: st.new_transform_name.trim().to_string(),
+                        instruction: st.new_transform_instruction.trim().to_string(),
+                        shortcut: None,
+                        built_in: false,
+                    });
                 st.new_transform_name.clear();
                 st.new_transform_instruction.clear();
             }
@@ -553,22 +554,25 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SettingsUiState, i1
                 (RetentionPolicy::Forever, "Forever"),
             ] {
                 if ui
-                    .selectable_value(&mut orch.config.retention, pol, name)
+                    .selectable_value(&mut config.retention, pol, name)
                     .changed()
                 {
-                    let _ = orch.store.apply_retention(pol);
-                    orch.save_config();
+                    let _ = store
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .apply_retention(pol);
+                    *config_dirty = true;
                 }
             }
         });
         if ui
             .checkbox(
-                &mut orch.config.keep_audio_on_success,
+                &mut config.keep_audio_on_success,
                 i18n.t("settings-keep-audio"),
             )
             .changed()
         {
-            orch.save_config();
+            *config_dirty = true;
         }
         ui.add_space(6.0);
         if st.confirm_delete_all {
@@ -580,10 +584,15 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SettingsUiState, i1
                     )
                     .clicked()
                 {
-                    let _ = orch.store.delete_all_data();
-                    orch.last_dictation.clear();
+                    let _ = store
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .delete_all_data();
+                    handle.send(UiCommand::ClearLastDictation);
+                    handle.send(UiCommand::SetStatusBanner(
+                        "All user data deleted".to_string(),
+                    ));
                     st.confirm_delete_all = false;
-                    orch.status_banner = "All user data deleted".to_string();
                 }
                 if ui.button(i18n.t("action-cancel")).clicked() {
                     st.confirm_delete_all = false;
@@ -595,7 +604,7 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SettingsUiState, i1
     });
 }
 
-fn shortcut_row(ui: &mut Ui, label: &str, b: &mut ShortcutBinding) {
+fn shortcut_row(ui: &mut Ui, label: &str, b: &mut ShortcutBinding, i18n: &I18n) {
     ui.horizontal(|ui| {
         ui.label(format!("{label}:"));
         ui.checkbox(&mut b.ctrl, "Ctrl");
@@ -604,7 +613,7 @@ fn shortcut_row(ui: &mut Ui, label: &str, b: &mut ShortcutBinding) {
         ui.checkbox(&mut b.meta, "Super/Win");
         ui.add(
             TextEdit::singleline(&mut b.key)
-                .hint_text("Key / Mouse4")
+                .hint_text(i18n.t("label-key-hint"))
                 .desired_width(110.0),
         );
         ui.label(RichText::new(format!("({})", b.display())).small().weak());

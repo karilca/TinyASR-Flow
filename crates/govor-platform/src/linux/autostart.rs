@@ -23,7 +23,7 @@ pub fn set_autostart(enabled: bool) -> Result<(), PlatformError> {
         fs::create_dir_all(parent).map_err(|e| PlatformError::Other(e.to_string()))?;
     }
     let content = format!(
-        "[Desktop Entry]\nType=Application\nName={APP_NAME}\nExec=\"{}\"\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+        "[Desktop Entry]\nType=Application\nName={APP_NAME}\nExec=\"{}\" --hidden\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
         exe.display()
     );
     fs::write(&path, content).map_err(|e| PlatformError::Other(e.to_string()))?;

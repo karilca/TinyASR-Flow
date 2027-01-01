@@ -172,6 +172,20 @@ impl Store {
         Ok(())
     }
 
+    pub fn update_history_retry(
+        &self,
+        id: &str,
+        raw_text: &str,
+        final_text: &str,
+        status: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE history SET raw_text = ?2, final_text = ?3, status = ?4 WHERE id = ?1",
+            params![id, raw_text, final_text, status],
+        )?;
+        Ok(())
+    }
+
     pub fn list_history(
         &self,
         search: &str,
@@ -245,6 +259,12 @@ impl Store {
                 |r| r.get(0),
             )?;
             if exists == 0 {
+                // Empty/header-only WAV files (<= 44 bytes) carry no audio and must be deleted.
+                let file_len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                if file_len <= 44 {
+                    let _ = fs::remove_file(&path);
+                    continue;
+                }
                 let id = uuid::Uuid::new_v4().to_string();
                 self.insert_history(&HistoryEntry {
                     id,
@@ -545,10 +565,15 @@ mod tests {
         store.insert_history(&entry).unwrap();
         assert_eq!(store.list_history("Pozdrav", 10).unwrap().len(), 1);
 
-        // Orphaned WAV recovery
+        // Empty 44-byte WAV header must be deleted and NOT recovered.
+        let empty_wav = store.recordings_dir().join("empty.wav");
+        fs::write(&empty_wav, vec![0u8; 44]).unwrap();
+
+        // Orphaned WAV recovery (> 44 bytes)
         let orphan = store.recordings_dir().join("orphan.wav");
-        fs::write(&orphan, b"RIFF").unwrap();
+        fs::write(&orphan, vec![1u8; 1024]).unwrap();
         assert_eq!(store.recover_orphaned_recordings().unwrap(), 1);
+        assert!(!empty_wav.exists());
         assert_eq!(store.recover_orphaned_recordings().unwrap(), 0);
 
         let insights = store.compute_insights().unwrap();

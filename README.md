@@ -33,8 +33,9 @@ Hold a global shortcut in any app, speak Croatian or English (or any model resol
 
 ### Tested Platforms (Honest Scope)
 - **Tested on:** Zorin OS 18.2 (Ubuntu 24.04), KDE Plasma `5.27.12`, **X11**, PipeWire `1.0.5` (`pipewire-pulse`).
-- **Windows 10/11** and **Linux Wayland:** *compiles in CI, not tested by hand on this machine.*
-- **Real speech WAV accuracy:** awaiting user-supplied recordings via `govor-cli transcribe`.
+- **Windows 10/11:** *not yet compiled in CI or tested by hand (no GitHub remote configured yet).*
+- **Linux Wayland:** *portal module exists but is not yet wired into the app runtime or tested by hand.*
+- **Real speech WAV accuracy:** awaiting E2E runs on user recordings in `testdata/`.
 - **Live Ollama AI benchmark:** not executed on this machine (Ollama is not installed). See [docs/AI_BENCHMARK.md](docs/AI_BENCHMARK.md).
 
 ### Windows SmartScreen Notice

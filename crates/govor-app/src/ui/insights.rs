@@ -1,34 +1,60 @@
-use egui::{ProgressBar, RichText, Ui};
+use std::sync::{Arc, Mutex};
 
-use crate::orchestrator::Orchestrator;
+use egui::{ProgressBar, RichText, Ui};
+use govor_store::Store;
+
+use crate::i18n::I18n;
 use crate::ui::theme::ThemeTokens;
 
-pub fn render(ui: &mut Ui, orch: &Orchestrator, tok: &ThemeTokens) {
-    let stats = orch.store.compute_insights().unwrap_or_default();
+pub fn render(ui: &mut Ui, store: &Arc<Mutex<Store>>, tok: &ThemeTokens, i18n: &I18n) {
+    let stats = store
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .compute_insights()
+        .unwrap_or_default();
 
     ui.horizontal_wrapped(|ui| {
-        stat_card(ui, "Dictations", &stats.total_dictations.to_string(), tok);
-        stat_card(ui, "Words", &stats.total_words.to_string(), tok);
-        stat_card(ui, "Avg WPM", &format!("{:.0}", stats.avg_wpm), tok);
         stat_card(
             ui,
-            "Day streak",
-            &format!("{} day(s)", stats.day_streak),
+            &i18n.t("label-insights-dictations"),
+            &stats.total_dictations.to_string(),
             tok,
         );
         stat_card(
             ui,
-            "Time saved",
-            &format!("{:.1} min", stats.estimated_minutes_saved),
+            &i18n.t("label-insights-words"),
+            &stats.total_words.to_string(),
+            tok,
+        );
+        stat_card(
+            ui,
+            &i18n.t("label-insights-avg-wpm"),
+            &format!("{:.0}", stats.avg_wpm),
+            tok,
+        );
+        stat_card(
+            ui,
+            &i18n.t("label-insights-streak"),
+            &format!("{} {}", stats.day_streak, i18n.t("label-days")),
+            tok,
+        );
+        stat_card(
+            ui,
+            &i18n.t("label-insights-time-saved"),
+            &format!(
+                "{:.1} {}",
+                stats.estimated_minutes_saved,
+                i18n.t("label-minutes")
+            ),
             tok,
         );
     });
 
     ui.add_space(12.0);
     ui.group(|ui| {
-        ui.label(RichText::new("Top Apps (by words dictated)").strong());
+        ui.label(RichText::new(i18n.t("label-insights-top-apps")).strong());
         if stats.top_apps.is_empty() {
-            ui.label(RichText::new("No usage data recorded yet.").weak());
+            ui.label(RichText::new(i18n.t("label-insights-empty")).weak());
             return;
         }
         let max_words = stats
@@ -42,18 +68,16 @@ pub fn render(ui: &mut Ui, orch: &Orchestrator, tok: &ThemeTokens) {
             let frac = words as f32 / max_words as f32;
             ui.horizontal(|ui| {
                 ui.add_sized([180.0, 20.0], egui::Label::new(app));
-                ui.add(ProgressBar::new(frac).text(format!("{words} words")));
+                ui.add(ProgressBar::new(frac).text(format!("{words} {}", i18n.t("label-words"))));
             });
         }
     });
 
     ui.add_space(6.0);
     ui.label(
-        RichText::new(
-            "All metrics are computed locally from your SQLite history. Estimated time saved compares against 40 WPM typing.",
-        )
-        .small()
-        .weak(),
+        RichText::new(i18n.t("label-insights-footer"))
+            .small()
+            .weak(),
     );
 }
 

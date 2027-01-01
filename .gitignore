@@ -1,8 +1,9 @@
 /target
 /dist
+testdata/
 *.tmp
 *.partial
 *.wav
-!testdata/**/*.wav
+*.flac
 .DS_Store
 Thumbs.db

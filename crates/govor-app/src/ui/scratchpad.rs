@@ -1,10 +1,12 @@
+use std::sync::{Arc, Mutex};
+
 use chrono::Utc;
 use egui::{RichText, TextEdit, Ui};
 use govor_core::state::InputEvent;
-use govor_store::NoteTab;
+use govor_store::{NoteTab, Store};
 
 use crate::i18n::I18n;
-use crate::orchestrator::Orchestrator;
+use crate::orchestrator::{OrchestratorHandle, UiSnapshot};
 
 #[derive(Default)]
 pub struct ScratchpadUiState {
@@ -15,9 +17,17 @@ pub struct ScratchpadUiState {
     pub dirty: bool,
 }
 
-pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut ScratchpadUiState, i18n: &I18n) {
+pub fn render(
+    ui: &mut Ui,
+    store: &Arc<Mutex<Store>>,
+    snap: &UiSnapshot,
+    handle: &OrchestratorHandle,
+    st: &mut ScratchpadUiState,
+    i18n: &I18n,
+) {
     if !st.loaded {
-        st.tabs = orch.store.list_notes().unwrap_or_default();
+        let s = store.lock().unwrap_or_else(|e| e.into_inner());
+        st.tabs = s.list_notes().unwrap_or_default();
         if st.tabs.is_empty() {
             let first = NoteTab {
                 id: uuid::Uuid::new_v4().to_string(),
@@ -25,7 +35,7 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut ScratchpadUiState, 
                 body: String::new(),
                 updated_at: Utc::now(),
             };
-            let _ = orch.store.upsert_note(&first);
+            let _ = s.upsert_note(&first);
             st.tabs.push(first);
         }
         st.active_id = Some(st.tabs[0].id.clone());
@@ -45,7 +55,10 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut ScratchpadUiState, 
             }
         }
         if let Some(id) = to_delete {
-            let _ = orch.store.delete_note(&id);
+            let _ = store
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .delete_note(&id);
             st.tabs.retain(|t| t.id != id);
             if st.active_id.as_deref() == Some(id.as_str()) {
                 st.active_id = st.tabs.first().map(|t| t.id.clone());
@@ -54,7 +67,7 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut ScratchpadUiState, 
         ui.separator();
         ui.add(
             TextEdit::singleline(&mut st.new_tab_title)
-                .hint_text("New tab…")
+                .hint_text(i18n.t("label-scratchpad-new-tab"))
                 .desired_width(110.0),
         );
         if ui.button("+").clicked() {
@@ -69,7 +82,10 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut ScratchpadUiState, 
                 body: String::new(),
                 updated_at: Utc::now(),
             };
-            let _ = orch.store.upsert_note(&tab);
+            let _ = store
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .upsert_note(&tab);
             st.active_id = Some(tab.id.clone());
             st.tabs.push(tab);
             st.new_tab_title.clear();
@@ -86,7 +102,7 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut ScratchpadUiState, 
     };
 
     ui.horizontal(|ui| {
-        ui.label("Title:");
+        ui.label(i18n.t("label-scratchpad-title"));
         if ui
             .add(TextEdit::singleline(&mut note.title).desired_width(220.0))
             .changed()
@@ -94,19 +110,19 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut ScratchpadUiState, 
             note.updated_at = Utc::now();
             st.dirty = true;
         }
-        let dict_lbl = if orch.state_machine.is_active() {
+        let dict_lbl = if snap.state_is_active {
             i18n.t("action-stop")
         } else {
             i18n.t("action-start")
         };
         if ui.button(dict_lbl).clicked() {
-            orch.trigger_input(InputEvent::ToggleHandsFree);
+            handle.trigger_input(InputEvent::ToggleHandsFree);
         }
-        if !orch.last_dictation.is_empty() && ui.button("Insert last dictation").clicked() {
+        if !snap.last_dictation.is_empty() && ui.button(i18n.t("action-insert-last")).clicked() {
             if !note.body.is_empty() && !note.body.ends_with('\n') && !note.body.ends_with(' ') {
                 note.body.push(' ');
             }
-            note.body.push_str(&orch.last_dictation);
+            note.body.push_str(&snap.last_dictation);
             note.updated_at = Utc::now();
             st.dirty = true;
         }
@@ -114,14 +130,18 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut ScratchpadUiState, 
             let _ = govor_platform::set_clipboard_text(&note.body);
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new("Autosaved locally").small().weak());
+            ui.label(
+                RichText::new(i18n.t("status-autosaved-local"))
+                    .small()
+                    .weak(),
+            );
         });
     });
 
     if ui
         .add(
             TextEdit::multiline(&mut note.body)
-                .hint_text("Type or dictate notes here…")
+                .hint_text(i18n.t("label-scratchpad-hint"))
                 .desired_rows(16)
                 .desired_width(f32::INFINITY),
         )
@@ -132,7 +152,10 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut ScratchpadUiState, 
     }
 
     if st.dirty {
-        let _ = orch.store.upsert_note(note);
+        let _ = store
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .upsert_note(note);
         st.dirty = false;
     }
 }

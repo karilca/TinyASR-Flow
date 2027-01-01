@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,6 +29,8 @@ struct Bindings {
 pub struct X11HotkeyListener {
     rx: Receiver<HotkeyEvent>,
     bindings: Arc<Mutex<Bindings>>,
+    user_activity_seq: Arc<AtomicU64>,
+    suppress_activity: Arc<AtomicBool>,
 }
 
 impl X11HotkeyListener {
@@ -47,19 +50,36 @@ impl X11HotkeyListener {
             paste_last,
             switch_language,
         }));
+        let user_activity_seq = Arc::new(AtomicU64::new(0));
+        let suppress_activity = Arc::new(AtomicBool::new(false));
         let bindings_bg = Arc::clone(&bindings);
+        let activity_bg = Arc::clone(&user_activity_seq);
+        let suppress_bg = Arc::clone(&suppress_activity);
         let (tx, rx) = unbounded();
 
         thread::Builder::new()
             .name("govor-x11-hotkeys".to_string())
             .spawn(move || {
-                if let Err(e) = run_loop(bindings_bg, tx) {
+                if let Err(e) = run_loop(bindings_bg, activity_bg, suppress_bg, tx) {
                     warn!(%e, "X11 hotkey listener stopped");
                 }
             })
             .map_err(|e| PlatformError::Other(e.to_string()))?;
 
-        Ok(Self { rx, bindings })
+        Ok(Self {
+            rx,
+            bindings,
+            user_activity_seq,
+            suppress_activity,
+        })
+    }
+
+    pub fn activity_seq(&self) -> u64 {
+        self.user_activity_seq.load(Ordering::Relaxed)
+    }
+
+    pub fn set_suppress_activity(&self, suppress: bool) {
+        self.suppress_activity.store(suppress, Ordering::Relaxed);
     }
 }
 
@@ -198,8 +218,29 @@ fn button_to_name(detail: u32) -> Option<&'static str> {
     }
 }
 
+/// Returns whether a raw key press counts as user typing/navigation activity
+/// that should reset consecutive-dictation spacing.
+/// Skips modifiers, our own matched shortcuts, and suppressed synthetic keys.
+/// Counts every other key, including unmapped keys (Enter, Backspace, Delete,
+/// arrows, digits, punctuation, Croatian diacritics `č ć ž š đ`) and Escape.
+pub(crate) fn should_count_key_activity(
+    mapped_name: Option<&str>,
+    matched_shortcut: bool,
+    suppressed: bool,
+) -> bool {
+    if suppressed || matched_shortcut {
+        return false;
+    }
+    !matches!(
+        mapped_name,
+        Some("Ctrl" | "AltL" | "AltGr" | "Shift" | "Meta")
+    )
+}
+
 fn run_loop(
     bindings: Arc<Mutex<Bindings>>,
+    user_activity_seq: Arc<AtomicU64>,
+    suppress_activity: Arc<AtomicBool>,
     tx: crossbeam_channel::Sender<HotkeyEvent>,
 ) -> Result<(), PlatformError> {
     let (conn, screen_num) =
@@ -237,8 +278,8 @@ fn run_loop(
     debug!("XInput2 global hotkey listener started");
 
     loop {
-        match conn.poll_for_event() {
-            Ok(Some(ev)) => {
+        match conn.wait_for_event() {
+            Ok(ev) => {
                 let now = Instant::now();
                 let b = bindings.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 match ev {
@@ -249,7 +290,11 @@ fn run_loop(
                         {
                             continue;
                         }
+                        let suppressed = suppress_activity.load(Ordering::Relaxed);
                         let Some(name) = keymap.get(&((e.detail & 0xff) as u8)) else {
+                            if should_count_key_activity(None, false, suppressed) {
+                                user_activity_seq.fetch_add(1, Ordering::Relaxed);
+                            }
                             continue;
                         };
                         match name.as_str() {
@@ -259,10 +304,13 @@ fn run_loop(
                             "Shift" => mods.shift = true,
                             "Meta" => mods.meta = true,
                             "Escape" => {
+                                if should_count_key_activity(Some("Escape"), false, suppressed) {
+                                    user_activity_seq.fetch_add(1, Ordering::Relaxed);
+                                }
                                 let _ = tx.send(HotkeyEvent::Cancel);
                             }
                             other => {
-                                if !ptt_active && mods.matches(&b.ptt, other) {
+                                let matched = if !ptt_active && mods.matches(&b.ptt, other) {
                                     if b.double_tap_hands_free
                                         && last_ptt_tap.is_some_and(|t| {
                                             now.duration_since(t) <= Duration::from_millis(350)
@@ -276,24 +324,34 @@ fn run_loop(
                                         last_ptt_tap = Some(now);
                                         let _ = tx.send(HotkeyEvent::PushToTalkDown);
                                     }
+                                    true
                                 } else if !cmd_active && mods.matches(&b.command_mode, other) {
                                     cmd_active = true;
                                     cmd_key = Some(other.to_string());
                                     let _ = tx.send(HotkeyEvent::CommandModeDown);
+                                    true
                                 } else if b
                                     .hands_free
                                     .as_ref()
                                     .is_some_and(|hf| mods.matches(hf, other))
                                 {
                                     let _ = tx.send(HotkeyEvent::HandsFreeToggle);
+                                    true
                                 } else if mods.matches(&b.paste_last, other) {
                                     let _ = tx.send(HotkeyEvent::PasteLast);
+                                    true
                                 } else if b
                                     .switch_language
                                     .as_ref()
                                     .is_some_and(|sl| mods.matches(sl, other))
                                 {
                                     let _ = tx.send(HotkeyEvent::SwitchLanguage);
+                                    true
+                                } else {
+                                    false
+                                };
+                                if should_count_key_activity(Some(other), matched, suppressed) {
+                                    user_activity_seq.fetch_add(1, Ordering::Relaxed);
                                 }
                             }
                         }
@@ -325,6 +383,9 @@ fn run_loop(
                     }
                     Event::XinputRawButtonPress(e) => {
                         let Some(btn_name) = button_to_name(e.detail) else {
+                            if !suppress_activity.load(Ordering::Relaxed) {
+                                user_activity_seq.fetch_add(1, Ordering::Relaxed);
+                            }
                             continue;
                         };
                         if !ptt_active && mods.matches(&b.ptt, btn_name) {
@@ -337,6 +398,8 @@ fn run_loop(
                             .is_some_and(|hf| mods.matches(hf, btn_name))
                         {
                             let _ = tx.send(HotkeyEvent::HandsFreeToggle);
+                        } else if !suppress_activity.load(Ordering::Relaxed) {
+                            user_activity_seq.fetch_add(1, Ordering::Relaxed);
                         }
                     }
                     Event::XinputRawButtonRelease(e) => {
@@ -352,8 +415,25 @@ fn run_loop(
                     _ => {}
                 }
             }
-            Ok(None) => thread::sleep(Duration::from_millis(8)),
             Err(e) => return Err(PlatformError::Other(e.to_string())),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn activity_counts_unmapped_and_escape_keys_but_skips_mods_and_shortcuts() {
+        assert!(should_count_key_activity(None, false, false));
+        assert!(should_count_key_activity(Some("A"), false, false));
+        assert!(should_count_key_activity(Some("Escape"), false, false));
+        for m in ["Ctrl", "AltL", "AltGr", "Shift", "Meta"] {
+            assert!(!should_count_key_activity(Some(m), false, false));
+        }
+        assert!(!should_count_key_activity(Some("Space"), true, false));
+        assert!(!should_count_key_activity(None, false, true));
+        assert!(!should_count_key_activity(Some("V"), false, true));
     }
 }

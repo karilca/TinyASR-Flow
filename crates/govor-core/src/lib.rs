@@ -6,6 +6,7 @@ pub mod models_manifest;
 pub mod pipeline;
 pub mod state;
 pub mod timing;
+pub mod window;
 
 /// Single source of truth for the application display name.
 pub const APP_NAME: &str = "Govor";

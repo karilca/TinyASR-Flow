@@ -48,6 +48,8 @@ pub fn transcribe_offline_sync(
                 start: w.start,
                 end: w.end,
                 join: w.join,
+                pause_before_secs: None,
+                pause_after_secs: None,
             }));
         }
     }
@@ -60,8 +62,11 @@ pub fn transcribe_offline_sync(
             start: w.start,
             end: w.end,
             join: w.join,
+            pause_before_secs: None,
+            pause_after_secs: None,
         }));
     }
+    govor_core::pipeline::annotate_audio_pauses(&mut words, samples);
     let asr_ms = t_asr.elapsed().as_millis() as u64;
     Ok((words, load_ms, asr_ms))
 }

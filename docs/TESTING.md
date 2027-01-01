@@ -7,65 +7,61 @@
 **Hardware:** AMD Ryzen 5 5500U (6C/12T, AVX2), 17 GiB RAM
 **Date started:** 2027-01-01
 
-> **Platform scope:** Only **Linux KDE Plasma 5.27 / X11** is tested by hand on this machine.
-> **Windows 10/11** and **Linux Wayland (KDE/Hyprland/Sway/GNOME)** backends are marked *"compiles in CI, not tested by hand"* until verified on those systems.
-> **Real speech WAVs:** User indicated WAV files will be supplied later. No expected transcripts have been invented; run `govor-cli transcribe <file.wav> --lang hr|en` once real recordings are available.
+> **Honesty standard:** A box is ticked **only** when that behaviour ran in the real app (or real spike binary) and produced recorded output. Unit tests, successful builds, and `doctor` output alone do **not** qualify a box as ticked.
+> **Platform scope:** Only **Linux X11** (KDE Plasma 5.27 + isolated `Xvfb`/`openbox` E2E) is tested here. **Windows 10/11** has **not** yet been compiled in CI (no GitHub remote configured). **Linux Wayland** is **not** wired or tested by hand.
 
 ---
 
 ## Phase 0 — Risk-Validation Spikes
-- Date: 2027-01-01 (Zorin OS 18.2 / KDE Plasma 5.27.12 / X11 / PipeWire 1.0.5)
-- [x] `spike_tinyasr`: `tinyasr::version() = 10`, `catch_unwind recovery check: caught=true`, resolved 97 codes from `models.json`; downloaded `silero_vad.onnx.gz` (1.85 MiB), `tinypar.tpar.gz` (0.68 MiB), `bg-sr-hr-bs-sl-mk.tzf.gz` (35.09 MiB), `en-ru-uk.tzf.gz` (31.85 MiB). Loaded `hr` (`["bg", "sr", "sr_latn", "hr", "bs", "sl", "mk"]`) in **406.1 ms** and `en` (`["en", "ru", "uk"]`) in **397.1 ms**. Synthetic 2 s smoke: `hr` total=6.9 ms / post_release=0.8 ms; `en` total=6.5 ms / post_release=0.8 ms. **Peak RSS (`VmHWM`, both models loaded) = 122.8 MiB.** Real-speech accuracy awaits user WAV files.
-- [x] `spike_hotkeys`: `AltGr` vs `Alt_L` mask checks PASS; `XInput2 2.2` raw key+mouse listener ran 500 ms cleanly; `org.freedesktop.portal.GlobalShortcuts` probe returned `available (interface version 1)`.
-- [x] `spike_paste`: `XTEST 2.2` available; atoms `CLIPBOARD=369`, `UTF8_STRING=438`, `TARGETS=371`; active window `0x4c00004` (`WM_CLASS="antigravity-app / antigravity-app"`, `is_terminal=false`, chord `Ctrl+V`); terminal classifier + Croatian UTF-8 (`č ć ž š đ Č Ć Ž Š Đ — @{}[]€`) PASS. Note: manual interactive paste into 3 real apps (browser, office, code editor) pending interactive desktop test.
-- [x] `spike_overlay`: `x11rb` `override_redirect` ARGB (`depth=32`) pill rendered 30 animated frames with `tiny-skia` + `fontdue` (`Inter-Regular.ttf`, Croatian `čćžšđ`) at `(840, 988)`; `_NET_ACTIVE_WINDOW` before=`0x4c00004`, during=`0x4c00004`, after=`0x4c00004` → **zero focus steal PASS**.
-- [x] `spike_audio`: Connected to `"PulseAudio (on PipeWire 1.0.5)"` via pure-Rust `pulseaudio 0.3.2`; default source `alsa_input.pci-0000_04_00.6.analog-stereo` (48 kHz, 2 ch). Setting `fragment_size: 1600` (25 ms) + `adjust_latency: true` dropped start-to-first-audio latency from **2102.2 ms → 145.1 ms** (captured 16,400 samples, 1.02 s, RMS `0.43369`, `hound_verified_len=16400`).
-
-## Phase 1 — End-to-End Dictation & CI
-- Date: 2027-01-01 (Zorin OS 18.2 / KDE Plasma 5.27.12 / X11)
-- [x] `govor-cli doctor` executed cleanly: TinyASR v10, Zorin OS 18.2 x86_64, KDE/X11, portals `GlobalShortcuts, RemoteDesktop`, XInput2 + XTEST + X11 CLIPBOARD + `override_redirect` pill, microphone `Family 17h/19h HD Audio Controller Analogni stereo (default)`.
-- [ ] `govor-cli transcribe` real-speech accuracy verification awaits user WAV files.
-- [ ] Interactive hold key → speak → release → paste into browser, office app, code editor awaits user microphone/WAV session.
-- [x] Single-instance lock (`fslock`) + local IPC (`interprocess`) for `govor-cli toggle|start|stop|cancel|status`.
-- [x] CI workflow `.github/workflows/ci.yml` configured for `ubuntu-latest` & `windows-latest` (Windows compiles in CI, not tested by hand on this Linux machine).
-
-## Phase 2 — Reliable
 - Date: 2027-01-01
-- [x] Non-focus floating pill bar (`tiny-skia` + `fontdue`): X11 `override_redirect` (tested in Phase 0, zero focus steal), Win32 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED` + `UpdateLayeredWindow` (compiles in CI, not tested by hand), Wayland `GlobalShortcuts` / `RemoteDesktop` portal module + XWayland fallback (not tested by hand on Wayland).
-- [x] Hands-free double-tap (350 ms), `Esc` cancel + Undo notice, Paste Last (`Alt+Shift+Z`), 20-min cap / 19-min warning (unit-tested in `govor-core`).
-- [x] Start/stop chimes synthesized via PCM (`PlayStartChime` fires strictly after first audio chunk arrives — verified in `push_to_talk_full_cycle`).
-- [x] History UI: day grouping, search, app/language/duration/RECOVERED badges, Copy, Paste again, Retry in another language (on retained WAVs), Show original / Use original, inline Edit, Delete, retention policy enforcement, orphaned WAV crash recovery banner.
+- [x] `spike_tinyasr`: `tinyasr::version() = 10`, `catch_unwind` caught panic, downloaded `silero_vad.onnx.gz` (1.85 MiB), `tinypar.tpar.gz` (0.68 MiB), `bg-sr-hr-bs-sl-mk.tzf.gz` (35.09 MiB), `en-ru-uk.tzf.gz` (31.85 MiB); loaded `hr` (406.1 ms) & `en` (397.1 ms); 2-model peak RSS `VmHWM` = 122.8 MiB.
+- [x] `spike_hotkeys`: `XInput2 2.2` raw key+mouse listener ran 500 ms cleanly; `AltGr` vs `Alt_L` mask checks passed.
+- [x] `spike_overlay`: `x11rb` `override_redirect` ARGB (`depth=32`) pill rendered 30 frames with `_NET_ACTIVE_WINDOW` unchanged before/during/after (`0x4c00004`).
+- [x] `spike_audio`: connected to `"PulseAudio (on PipeWire 1.0.5)"` via `pulseaudio 0.3.2`; `fragment_size: 1600` + `adjust_latency: true` gave `first_audio=145.0 ms`, `hound_verified_len=16400`.
+- [ ] `spike_paste`: interactive paste into 3 real apps (browser, office, code editor) not yet run.
 
-## Phase 3 — Languages, Auto-Detection, Settings & i18n
-- Date: 2027-01-01
-- [x] Full `resolve()` model manager UI in Settings (`group_languages`, variant selector, shared-file badges, manifest refresh, hides speech rows if empty).
-- [x] `tinylid` thresholds & fallback state machine unit-tested (`lid_thresholds_match_guide_section_4`, `lid_candidates_never_leak_shared_file_languages`) + `ensure_lid_ready` download & `AsrCommand::LoadLid` wired.
-- [x] Persistent `Session` live preview with real monotonic `clock`, `low_cpu` toggle, and auto-disable on lag.
-- [x] First-run wizard (`ui/first_run.rs`), full Settings tabs (`ui/settings.rs` incl. live mic meter, shortcut conflict detection, Wayland note, retention, double-confirmed Delete All Data).
-- [x] EN/HR Fluent localization (`assets/locales/en.ftl`, `hr.ftl`) with automated key-parity unit test (`en_and_hr_locales_have_exact_key_parity`).
+## Round 1 — Daily Use Fixes (incl. Follow-ups A–D)
+- [x] #1 Dictation, hands-free, `Esc`, paste last, and `govor-cli` work when window is minimized/hidden; idle CPU < 1% — Verified in `scripts/e2e-x11.sh`: `--hidden` IPC `[Idle] ok`, CPU **`0.00%`**, open window CPU **`0.20%`**, minimized & `Alt+F4`-hidden dictation both landed in `GovorE2ETarget`.
+- [x] #2 (A) `--hidden` genuinely hides window & `Alt+F4` hides instead of quitting — **Correction to previous note:** `eframe 0.38.1` unconditionally calls `window.set_visible(true)` in `post_rendering()` after frame 0, so the earlier `--hidden` run was `IsViewable` (found by user). Fixed with `hide_on_start_frames = 2` in `GovorApp::logic`. Now verified live with `xwininfo`: `IsUnMapped` at 0.5 s and 5.5 s; `Alt+F4` keeps Govor PID alive (`map_state=IsUnMapped`) and dictation continues working. *(Interactive KDE tray icon menu click still recommended for desktop check.)*
+- [x] #3 Light cleanup preserves digits, Croatian `"um"`, `"ovaj"`, `"znači"`, and `"jako jako"` — User verified on real app + unit tests (`govor-core` 28/28 passed).
+- [x] #4 Long recordings (> 25 s) replay completely on `tinylid` language switch — User verified on real app + unit test (`replay_buffer_keeps_full_55s_recording_while_lid_caps_at_30s`).
+- [x] #5 (B) Consecutive dictations separated by a space; Enter resets spacing — Fixed `x11_hotkeys` to count all unmapped keys (Enter, Backspace, Delete, arrows, digits, `č ć ž š đ`) and Escape (skipping modifiers, own shortcuts, suppressed keys), and switched `consecutive_dictation_context` to compare `Option<u64>` window IDs instead of `WM_CLASS`. Verified in E2E #5: `two consecutive='Prva točka dnevnog reda. Prva točka dnevnog reda.'`, `line after Enter='Prva točka dnevnog reda.'`.
+- [x] #6 (D) Multi-format X11 clipboard preservation, modifier release wait & paste diagnostics — Verified by `multi_format_clipboard_roundtrip_preserves_png_and_text_on_x11` and E2E #6 (`image/png` preserved byte-for-byte). Added `InjectReport`, 15 ms ownership settle, `serve_until` extension on `TARGETS`, structured metadata logging (no dictated text), and Copy-button notice when target app never requests clipboard payload.
 
-## Phase 4 — Text Features
-- Date: 2027-01-01
-- [x] Dictionary (exact + multi-form Croatian `"heard as → write as"`, top 64 hints to `set_context_phrases`, CSV import/export, Dictionary UI tab + History edit-to-dictionary prompt).
-- [x] Snippets (up to 4,000 chars with line breaks, `⟪GOVOR_SNIPPET_N⟫` placeholder protection & verbatim Stage 6 expansion, Snippets UI tab).
-- [x] Spoken commands (`assets/commands/en.toml`, `assets/commands/hr.toml`), word-timestamp pause gating (`"točka dnevnog reda"` literal vs paused `"točka"` -> `.` without doubling; `obriši to`/`scratch that`; opt-in `press enter`/`pritisni enter`).
-- [x] Light cleanup removes fillers (`um`, `uh`, `hmm`, `eee`) & immediate repeats while preserving `"ovaj"` / `"znači"`.
-- [x] Cursor-context spacing/capitalization & password-title/field exclusion (`read_primary_selection`, Win32 clipboard sequence-checked restore).
+## Round 2 — Features Marked Done That Needed Real Fixes / Verification
+- [x] #7 Undo after `Esc` processes cancelled recording; cancelled/44-byte WAVs deleted instead of recovered — Verified in E2E #7 (0 WAVs left after Undo expiry), E2E #7b (clicking Undo on `260x40` overlay transcribed `'Prva točka dnevnog reda.'`), E2E #8 (`kill -9` produced `recovered` History row), and `govor-store` unit test (44-byte WAV deleted and NOT recovered).
+- [x] #8 `tinylid` auto-detection loads on startup when enabled — Verified in E2E #9 (`tinylid` loaded on startup with `auto_detect_language=true` and switched `testdata/audio3.flac` to `language='en'`).
+- [x] #9 Pause check for spoken commands measured from real audio (not TinyASR word gaps) — Measured `testdata/audio1.flac` (`p90=0.1678`, `thr=0.0168`, real silence 0.14 s / 0.10 s between `Prva` / `točka` / `dnevnog reda`). Implemented `annotate_audio_pauses` (10 ms RMS frames). Verified in E2E #2: `editor='Prva točka dnevnog reda.' | history='Prva točka dnevnog reda.'` (no false period). Spoken-command positive test (`testdata/audio4`) awaits user recording.
+- [ ] #10 Command Mode rejects without AI, verifies active-window selection on X11, saves to History — **Partially verified live:** E2E #11 verified AI-off refusal (`status='[Error { message: "Command Mode needs local AI" }] ok' editor=''`). Active-window `PRIMARY` owner / `Ctrl+C` probe fallback and History save are implemented; AI-on Command Mode awaits live Ollama.
+- [ ] #11 Failed recognition adds a `"failed"` History entry immediately with Retry — Implemented + unit-tested (`round2_cancel_undo_command_mode_and_failed_history_work` in `govor-app`), `"FAILED"` badge in History UI. Live forced-error UI check awaits manual run.
+- [ ] #12 AI answer validator checks all numbers; model names updated to current Ollama tags (`gemma4:e2b`, `gemma4:e4b`, `qwen3.5:4b`) — Unit-tested (`validates_all_numbers_and_allows_self_correction`: rejects `45/54 -> 45/99` and unauthorized drop, allows self-correction). Live Ollama run awaits Ollama installation.
+- [x] #13 Floating bar centered on active monitor; full EN/HR i18n; `doctor` checks real portal version — Verified live: E2E #10 (`idle overlay geom: x=592 w=96 center=640` on 1280 px screen); `dbus-run-session -- ./target/release/govor-cli doctor` reported `GlobalShortcuts, RemoteDesktop` and dropped false `Clipboard` entry (direct `zbus` `Properties.Get("version")`). `i18n.rs` enforces EN/HR key parity and zero hardcoded UI labels (unit-tested; `ui_language` defaults to empty = system locale).
+- [ ] #14 `govor-asr` automated tests (model cache, local test server downloads, cancel, panic recovery) — 5/5 unit tests passed in `cargo test -p govor-asr` (unit tests only per honesty standard).
 
-## Phase 5 — AI Features
-- Date: 2027-01-01
-- [x] `crates/govor-ai` OpenAI-compatible engine (`127.0.0.1:11434/v1` default), strict loopback-only URL guard unless `allow_remote_ai == true`.
-- [x] Delimiter prompt (`<transcript_data>...</transcript_data>`, `temperature: 0.0`, `think: false`), `validator.rs` (empty, poem expansion, script drift, snippet placeholder, number, dictionary word checks), 4 s / 30 s timeouts.
-- [x] In-process mock `127.0.0.1` HTTP integration tests pass (prompt-injection rejection, model list, remote-URL block, Command Mode).
-- [x] Medium/High cleanup, per-app Styles rules editor (code/terminal/AI chat plain text, GNOME Wayland notice), Command Mode, Transforms (built-in `Polish` & `Turn into an AI prompt` + custom CRUD).
-- [ ] Live Ollama Gemma vs Qwen benchmark: **not executed on this machine** (Ollama not installed); run `govor-cli bench-ai` once Ollama is available. See `docs/AI_BENCHMARK.md`.
+## Round 3 — Windows
+- [ ] Cross-check `cargo check -p govor-platform --target x86_64-pc-windows-msvc`
+- [ ] Private GitHub CI green on `windows-latest`
+- [ ] Complete Windows hooks, tray menu, overlay click handling, selection reader
+- [ ] Real Windows computer checklist test
 
-## Phase 6 — Finish
-- Date: 2027-01-01
-- [x] Scratchpad UI (`ui/scratchpad.rs`: tabbed notes, SQLite autosave, Insert last dictation, dictation toggle, copy).
-- [x] Insights UI (`ui/insights.rs`: dictations, words, avg WPM, day streak, estimated time saved vs 40 WPM, top apps bar breakdown).
-- [x] Autostart (`govor-platform` XDG `.desktop` / Win32 HKCU Run) & optional update checker (`updater.rs`, `GOVOR_UPDATE_URL` env opt-in, `semver`, disableable).
-- [x] Visual polish (`ui/theme.rs`: calm teal accent `#2DBE98`/`#0F9474`, light/dark palettes syncing with `ThemeMode::{System, Light, Dark}`, bundled `Inter-Regular` + `Inter-SemiBold` with full `č ć ž š đ` glyphs).
-- [x] Packaging: `packaging/linux/build-deb.sh` executed on this machine → `dist/govor_0.1.0_amd64.deb` (**11 MiB**, `dpkg-deb --info` & `--contents` verified; release binaries `govor` 27 MiB, `govor-cli` 8.3 MiB). `build-appimage.sh`, `packaging/windows/govor.wxs`, and `.github/workflows/release.yml` created.
-- [x] `README.md` (with honest Windows SmartScreen notice) and `THIRD_PARTY_LICENSES.md` (TinyASR Apache-2.0, Silero VAD MIT, Inter SIL OFL-1.1, SQLite Public Domain, 584 crates from `cargo metadata`).
-- [x] Final quality & invariant audits passed: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (36/36 pass), `cargo deny check`, `cargo build --release --workspace`, `./target/release/govor-cli doctor`; zero `unsafe` outside `govor-platform`, zero `todo!()`/`unimplemented!()`, zero non-test `unwrap()`/`expect()`, zero dictated text logged, `panic = "unwind"` confirmed in dev & release.
+## Round 4 — Wayland
+- [ ] Wire Wayland portals or explicitly mark Wayland unsupported (awaiting user decision)
+
+## End-to-End Test (`scripts/e2e-x11.sh`)
+- [x] Strict 12-scenario isolated X11 E2E suite (`Xvfb` + `openbox` + `module-null-sink govor_test.monitor` + `tkinter` `GovorE2ETarget`, real `govor` PID, verified `settings.app_config` mic, non-zero exit on any failure) — **`ALL 12 E2E SCENARIOS PASSED` (exit 0, 2m 05s)**.
+- [x] `testdata/` recordings transcribed (decoded via `gst-launch-1.0` to temporary 16 kHz mono WAVs, removed afterward; no invented expected transcripts):
+  - `testdata/audio1.flac` (`--lang hr`, 7.00 s, load 565 ms, transcribe 356 ms): `Prva točka dnevnog reda.`
+  - `testdata/audio2.flac` (`--lang hr`, 26.23 s, load 344 ms, transcribe 2754 ms): transcribed locally (26 words) [personal name/phone redacted from git history]
+  - `testdata/audio3.flac` (`--lang hr`, 13.69 s, load 325 ms, transcribe 505 ms): `Can you please tell me where I can find Bay care and the coffee shop for this morning a run?`
+  - `testdata/audio3.flac` (`--lang en`, 13.69 s, load 521 ms, transcribe 328 ms): `Can you please tell me where I can find bakery and coffee shop for this morning gun?`
+
+## Other Features (Unit-tested / Built Only — Awaiting Live App Verification)
+- [ ] Real-app dictation into browser, office app, and code editor
+- [ ] Floating bar drag, Stop/Cancel/Retry/Copy click buttons in real app (Undo click verified in E2E #7b)
+- [ ] History grouping, search, copy/re-paste/retry-in-other-language/delete in real app
+- [ ] First-run wizard (< 2 min) & Settings tabs in real app
+- [ ] Dictionary CRUD, CSV import/export, Snippets verbatim expansion across AI in real app
+- [ ] Local Ollama AI cleanup, Styles, Command Mode, Transforms (Ollama not installed on this machine)
+- [ ] Scratchpad autosave & dictation in real app
+- [ ] Insights live stats in real app
+- [x] `packaging/linux/build-deb.sh` built `dist/govor_0.1.0_amd64.deb` (11 MiB; `dpkg-deb --info` & `--contents` verified)

@@ -33,8 +33,17 @@ pub enum PlatformError {
 pub struct ActiveAppInfo {
     pub app_id: String,
     pub window_title: String,
+    pub window_id: u64,
     pub is_terminal: bool,
     pub available: bool,
+}
+
+/// Metadata returned after attempting to inject dictated text into the active window.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InjectReport {
+    pub clipboard_requested: bool,
+    pub target_window: u64,
+    pub fallback_typed: bool,
 }
 
 /// Events emitted by the global hotkey listener.
@@ -148,6 +157,19 @@ pub fn read_selection_text() -> Option<String> {
     }
 }
 
+/// Reads text immediately around the cursor (AT-SPI on Linux, UI Automation on Windows).
+/// Never reads password fields.
+pub fn read_cursor_context() -> Option<govor_core::pipeline::CursorContext> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::cursor::read_cursor_context()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        None
+    }
+}
+
 /// Queries the currently focused application metadata.
 pub fn active_app() -> ActiveAppInfo {
     #[cfg(target_os = "linux")]
@@ -161,7 +183,7 @@ pub fn active_app() -> ActiveAppInfo {
 }
 
 /// Injects text at the cursor in the active application, optionally pressing Enter afterward.
-pub fn inject_text(text: &str, press_enter: bool) -> Result<(), PlatformError> {
+pub fn inject_text(text: &str, press_enter: bool) -> Result<InjectReport, PlatformError> {
     #[cfg(target_os = "linux")]
     {
         linux::inject_text(text, press_enter)

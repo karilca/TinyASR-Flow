@@ -18,13 +18,71 @@ use crate::models_manifest::base_language;
 const EN_COMMANDS_TOML: &str = include_str!("../../../assets/commands/en.toml");
 const HR_COMMANDS_TOML: &str = include_str!("../../../assets/commands/hr.toml");
 
-/// One recognized word with timestamps in seconds.
+/// One recognized word with timestamps in seconds and optional audio-measured pauses.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Word {
     pub text: String,
     pub start: f32,
     pub end: f32,
     pub join: bool,
+    #[serde(default)]
+    pub pause_before_secs: Option<f32>,
+    #[serde(default)]
+    pub pause_after_secs: Option<f32>,
+}
+
+/// Measures actual acoustic silence (10 ms RMS frames, adaptive threshold) between
+/// consecutive words and populates `pause_before_secs` / `pause_after_secs`.
+/// Prevents inflated ASR token gaps from falsely triggering spoken commands.
+pub fn annotate_audio_pauses(words: &mut [Word], samples_16k: &[f32]) {
+    const FRAME: usize = 160; // 10 ms at 16 kHz
+    const FRAME_SECS: f32 = 0.01;
+    if words.len() < 2 || samples_16k.len() < FRAME {
+        return;
+    }
+
+    let num_frames = samples_16k.len() / FRAME;
+    let mut rms = Vec::with_capacity(num_frames);
+    for i in 0..num_frames {
+        let slice = &samples_16k[i * FRAME..(i + 1) * FRAME];
+        let sum_sq: f32 = slice.iter().map(|&x| x * x).sum();
+        rms.push((sum_sq / FRAME as f32).sqrt());
+    }
+
+    let mut sorted = rms.clone();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let p90 = sorted[((sorted.len() - 1) as f32 * 0.90) as usize];
+    let thr = (p90 * 0.10).clamp(0.004, 0.025);
+
+    for w in words.iter_mut() {
+        w.pause_before_secs = None;
+        w.pause_after_secs = None;
+    }
+
+    for i in 1..words.len() {
+        let prev = &words[i - 1];
+        let curr = &words[i];
+        let win_start_s = prev.start.max(prev.end - 0.15).max(0.0);
+        let win_end_s = curr.end.min(curr.start + 0.15).max(win_start_s);
+        let f_start = ((win_start_s / FRAME_SECS).floor() as usize).min(num_frames);
+        let f_end = ((win_end_s / FRAME_SECS).ceil() as usize).min(num_frames);
+
+        let mut longest = 0usize;
+        let mut run = 0usize;
+        for &val in &rms[f_start..f_end] {
+            if val < thr {
+                run += 1;
+                if run > longest {
+                    longest = run;
+                }
+            } else {
+                run = 0;
+            }
+        }
+        let silence_secs = longest as f32 * FRAME_SECS;
+        words[i - 1].pause_after_secs = Some(silence_secs);
+        words[i].pause_before_secs = Some(silence_secs);
+    }
 }
 
 /// Surrounding text around the cursor (when readable and not a password field).
@@ -267,12 +325,16 @@ fn has_pause_boundary(words: &[Word], start_idx: usize, end_idx: usize, threshol
     let gap_before = if start_idx == 0 {
         None
     } else {
-        Some((words[start_idx].start - words[start_idx - 1].end).max(0.0))
+        words[start_idx]
+            .pause_before_secs
+            .or_else(|| Some((words[start_idx].start - words[start_idx - 1].end).max(0.0)))
     };
     let gap_after = if end_idx + 1 >= words.len() {
         None
     } else {
-        Some((words[end_idx + 1].start - words[end_idx].end).max(0.0))
+        words[end_idx]
+            .pause_after_secs
+            .or_else(|| Some((words[end_idx + 1].start - words[end_idx].end).max(0.0)))
     };
     match (gap_before, gap_after) {
         (Some(b), Some(a)) => b >= threshold && a >= threshold,
@@ -373,6 +435,8 @@ pub fn apply_spoken_commands(
                         start: words[i].start,
                         end: words[end_idx].end,
                         join: true,
+                        pause_before_secs: words[i].pause_before_secs,
+                        pause_after_secs: words[end_idx].pause_after_secs,
                     });
                 }
                 "newline" => {
@@ -381,6 +445,8 @@ pub fn apply_spoken_commands(
                         start: words[i].start,
                         end: words[end_idx].end,
                         join: true,
+                        pause_before_secs: words[i].pause_before_secs,
+                        pause_after_secs: words[end_idx].pause_after_secs,
                     });
                 }
                 "press_enter" => {
@@ -405,26 +471,57 @@ pub fn apply_spoken_commands(
     (out, press_enter)
 }
 
-/// Pure vocal filler tokens removed by Light cleanup.
-/// Real lexical words like Croatian `"ovaj"` and `"znači"` are NEVER included here.
-const FILLER_TOKENS: &[&str] = &[
-    "um", "uh", "uhh", "umm", "hmm", "hm", "erm", "er", "ah", "eee", "mmm", "aaa",
-];
+/// Per-language pure vocal filler tokens removed by Light cleanup.
+/// Real lexical words (Croatian `"um"`, `"ovaj"`, `"znači"`) are NEVER included.
+fn filler_tokens_for(lang: &str) -> &'static [&'static str] {
+    match base_language(lang).as_str() {
+        "en" => &["um", "uh", "uhh", "umm", "hmm", "hm", "erm", "er", "ah"],
+        "hr" | "sr" | "bs" => &["uh", "uhh", "hmm", "hm", "erm", "eee", "mmm", "aaa"],
+        _ => &["uh", "uhh", "hmm", "erm"],
+    }
+}
 
-/// Stage 3b: Rule-based Light cleanup (removes pure vocal fillers and accidental repeats).
-pub fn light_cleanup(text: &str) -> String {
+/// Short per-language function-word list eligible for accidental immediate-repeat collapse.
+/// Numbers and content words (`"jako jako"`, `"333 333"`, `"20 20"`) are never collapsed.
+fn repeatable_function_words_for(lang: &str) -> &'static [&'static str] {
+    match base_language(lang).as_str() {
+        "en" => &[
+            "the", "a", "an", "to", "of", "in", "is", "it", "i", "and", "that", "we", "you", "for",
+            "on", "at", "but", "or",
+        ],
+        "hr" | "sr" | "bs" => &[
+            "i", "u", "na", "je", "se", "da", "za", "od", "do", "su", "pa", "te", "ja", "ti", "mi",
+            "vi", "ne", "ali", "ili", "koji", "što",
+        ],
+        _ => &[],
+    }
+}
+
+/// Stage 3b: Safe per-language rule-based Light cleanup.
+/// - Never drops any token containing an ASCII digit.
+/// - Removes only language-specific non-lexical fillers (`"um"` is preserved in Croatian).
+/// - Collapses consecutive identical tokens only for short function-word lists.
+pub fn light_cleanup(text: &str, lang: &str) -> String {
+    let fillers = filler_tokens_for(lang);
+    let func_words = repeatable_function_words_for(lang);
     let mut out_lines = Vec::new();
     for line in text.split('\n') {
         let mut kept: Vec<String> = Vec::new();
         let mut prev_norm = String::new();
         for raw_tok in line.split_whitespace() {
-            let norm = clean_token(raw_tok);
-            // Strip pure filler sounds while strictly preserving real words (ovaj, znači, etc.).
-            if !norm.is_empty() && FILLER_TOKENS.contains(&norm.as_str()) {
+            // Never remove tokens containing digits (phone numbers, counts, dates).
+            if raw_tok.chars().any(|c| c.is_ascii_digit()) {
+                prev_norm.clear();
+                kept.push(raw_tok.to_string());
                 continue;
             }
-            // Strip accidental immediate repeated words ("the the", "ja ja").
-            if !norm.is_empty() && norm == prev_norm {
+            let norm = clean_token(raw_tok);
+            // Strip pure non-lexical filler sounds for the active language.
+            if !norm.is_empty() && fillers.contains(&norm.as_str()) {
+                continue;
+            }
+            // Collapse accidental immediate repeats only for short function words.
+            if !norm.is_empty() && norm == prev_norm && func_words.contains(&norm.as_str()) {
                 continue;
             }
             if !norm.is_empty() {
@@ -443,6 +540,39 @@ pub fn light_cleanup(text: &str) -> String {
         out_lines.push(joined);
     }
     out_lines.join("\n")
+}
+
+/// Builds a synthetic [`CursorContext`] for consecutive dictations into the same window ID
+/// when real cursor reading (AT-SPI / UI Automation) is unavailable and the user has not
+/// typed or clicked since the previous dictation.
+pub fn consecutive_dictation_context(
+    prev_window_id: Option<u64>,
+    curr_window_id: Option<u64>,
+    prev_activity_seq: u64,
+    curr_activity_seq: u64,
+    prev_text: &str,
+) -> Option<CursorContext> {
+    let (Some(pw), Some(cw)) = (prev_window_id, curr_window_id) else {
+        return None;
+    };
+    if pw == 0 || pw != cw || prev_activity_seq != curr_activity_seq {
+        return None;
+    }
+    if prev_text.is_empty() || prev_text.ends_with(|c: char| c.is_whitespace()) {
+        return None;
+    }
+    let tail: String = prev_text
+        .chars()
+        .rev()
+        .take(64)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    Some(CursorContext {
+        before: tail,
+        after: String::new(),
+    })
 }
 
 /// Stage 4: Replace snippet triggers with unique placeholder tokens (`⟪GOVOR_SNIPPET_N⟫`).
@@ -547,7 +677,7 @@ pub fn run_pre_ai_pipeline(
     let light_text = if matches!(cleanup_level, CleanupLevel::None) {
         raw_text.clone()
     } else {
-        light_cleanup(&after_dict)
+        light_cleanup(&after_dict, lang)
     };
 
     // Stage 4: protect snippets with placeholder tokens before AI sees the text
@@ -613,7 +743,49 @@ mod tests {
             start,
             end,
             join,
+            pause_before_secs: None,
+            pause_after_secs: None,
         }
+    }
+
+    #[test]
+    fn audio_pause_annotation_prevents_false_period_and_keeps_real_command() {
+        // Build 3.0 s of 16 kHz audio:
+        // Case 1: Continuous speech (0.10 s dips only) even though ASR timestamps claim 0.50 s gaps.
+        let mut continuous = vec![0.15f32; 3 * 16_000];
+        for s in &mut continuous[(0.50 * 16_000.0) as usize..(0.60 * 16_000.0) as usize] {
+            *s = 0.0;
+        }
+        for s in &mut continuous[(1.50 * 16_000.0) as usize..(1.59 * 16_000.0) as usize] {
+            *s = 0.0;
+        }
+        let mut words_fake_gap = vec![
+            w("Prva", 0.0, 0.50, false),
+            w("točka", 1.00, 1.50, false),
+            w("dnevnog", 2.00, 2.40, false),
+            w("reda", 2.42, 2.90, false),
+        ];
+        annotate_audio_pauses(&mut words_fake_gap, &continuous);
+        let (out1, _) = apply_spoken_commands(&words_fake_gap, "hr", false);
+        assert_eq!(join_words(&out1), "Prva točka dnevnog reda");
+
+        // Case 2: Genuine 0.35 s silence before and after "točka" -> becomes ".".
+        let mut paused_audio = vec![0.15f32; 3 * 16_000];
+        for s in &mut paused_audio[(0.50 * 16_000.0) as usize..(0.85 * 16_000.0) as usize] {
+            *s = 0.0;
+        }
+        for s in &mut paused_audio[(1.35 * 16_000.0) as usize..(1.70 * 16_000.0) as usize] {
+            *s = 0.0;
+        }
+        let mut words_real_gap = vec![
+            w("Prva", 0.0, 0.50, false),
+            w("točka", 0.85, 1.35, false),
+            w("dnevnog", 1.70, 2.20, false),
+            w("reda", 2.22, 2.80, false),
+        ];
+        annotate_audio_pauses(&mut words_real_gap, &paused_audio);
+        let (out2, _) = apply_spoken_commands(&words_real_gap, "hr", false);
+        assert_eq!(join_words(&out2), "Prva. dnevnog reda");
     }
 
     #[test]
@@ -685,8 +857,74 @@ mod tests {
 
     #[test]
     fn light_cleanup_removes_fillers_and_preserves_ovaj_and_znaci() {
-        let cleaned = light_cleanup("um ovaj znači hmm eee ja ja mislim da je dobro.");
-        assert_eq!(cleaned, "ovaj znači ja mislim da je dobro.");
+        assert_eq!(
+            light_cleanup("uh ovaj znači hmm eee ja ja mislim da je dobro.", "hr"),
+            "ovaj znači ja mislim da je dobro."
+        );
+        assert_eq!(
+            light_cleanup("um I think the the plan works.", "en"),
+            "I think the plan works."
+        );
+    }
+
+    #[test]
+    fn light_cleanup_preserves_numbers_croatian_um_and_content_repeats() {
+        assert_eq!(
+            light_cleanup("nazovi 091 333 333", "hr"),
+            "nazovi 091 333 333"
+        );
+        assert_eq!(
+            light_cleanup("Ispunio je 20 20 obrazaca", "hr"),
+            "Ispunio je 20 20 obrazaca"
+        );
+        assert_eq!(
+            light_cleanup("zdrav um u zdravom tijelu", "hr"),
+            "zdrav um u zdravom tijelu"
+        );
+        assert_eq!(
+            light_cleanup("to je jako jako bitno", "hr"),
+            "to je jako jako bitno"
+        );
+    }
+
+    #[test]
+    fn consecutive_dictation_spacing_respects_window_and_activity() {
+        let ctx = consecutive_dictation_context(
+            Some(0x1001),
+            Some(0x1001),
+            10,
+            10,
+            "Sastanak s klijentom.",
+        );
+        assert!(ctx.is_some());
+        assert_eq!(
+            apply_cursor_context("Danas ćemo nastaviti.", ctx.as_ref()),
+            " Danas ćemo nastaviti."
+        );
+
+        // User typed or clicked between dictations -> no forced space.
+        assert!(
+            consecutive_dictation_context(
+                Some(0x1001),
+                Some(0x1001),
+                10,
+                11,
+                "Sastanak s klijentom.",
+            )
+            .is_none()
+        );
+
+        // Switched windows (even same WM_CLASS, different window ID) -> no forced space.
+        assert!(
+            consecutive_dictation_context(
+                Some(0x1001),
+                Some(0x2002),
+                10,
+                10,
+                "Sastanak s klijentom.",
+            )
+            .is_none()
+        );
     }
 
     #[test]

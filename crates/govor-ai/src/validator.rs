@@ -46,6 +46,34 @@ fn extract_numbers(s: &str) -> Vec<String> {
     out
 }
 
+fn has_self_correction_marker(s: &str) -> bool {
+    let lower = s.to_lowercase();
+    [
+        "ne,",
+        "a ne",
+        "zapravo",
+        "odnosno",
+        "pardon",
+        "sorry",
+        "actually",
+        "no,",
+        "i mean",
+        "rather",
+        "wait,",
+        "correction",
+    ]
+    .iter()
+    .any(|m| lower.contains(m))
+}
+
+fn number_counts(nums: &[String]) -> std::collections::HashMap<&str, usize> {
+    let mut counts = std::collections::HashMap::new();
+    for n in nums {
+        *counts.entry(n.as_str()).or_insert(0) += 1;
+    }
+    counts
+}
+
 /// Validates AI cleanup output before replacing the safe Light result.
 pub fn validate_cleanup_output(
     light_input: &str,
@@ -81,18 +109,32 @@ pub fn validate_cleanup_output(
         }
     }
 
-    // Preserve numeric tokens (except when input is very short? Still check digits explicitly unless duplicated).
-    // Self-corrections can legitimately replace one number, so enforce that at least one input number
-    // survives when the input contains numbers and output contains zero numbers.
+    // Validate ALL numeric tokens strictly:
+    // - Never allow a fabricated/mutated number (count in output > count in input).
+    // - Never allow a dropped number unless the input contains a self-correction marker
+    //   and at least one original number remains untouched.
     let in_nums = extract_numbers(light_input);
     let out_nums = extract_numbers(out);
     if !in_nums.is_empty() {
         if out_nums.is_empty() {
             return Err(ValidationFailure::MissingNumber(in_nums[0].clone()));
         }
-        // When there's a single numeric token, verify it wasn't silently dropped or mutated.
-        if in_nums.len() == 1 && !out_nums.contains(&in_nums[0]) {
-            return Err(ValidationFailure::MissingNumber(in_nums[0].clone()));
+        let in_counts = number_counts(&in_nums);
+        let out_counts = number_counts(&out_nums);
+        for (num, out_c) in &out_counts {
+            let in_c = in_counts.get(num).copied().unwrap_or(0);
+            if *out_c > in_c {
+                return Err(ValidationFailure::MissingNumber((*num).to_string()));
+            }
+        }
+        let allow_drop = has_self_correction_marker(light_input);
+        if !allow_drop {
+            for (num, in_c) in &in_counts {
+                let out_c = out_counts.get(num).copied().unwrap_or(0);
+                if out_c < *in_c {
+                    return Err(ValidationFailure::MissingNumber((*num).to_string()));
+                }
+            }
         }
     }
 
@@ -162,6 +204,40 @@ mod tests {
                 "Putujem u Zagreb u 14 sati ⟪GOVOR_SNIPPET_0⟫.",
                 &["⟪GOVOR_SNIPPET_0⟫".into()],
                 &["Zagreb".into()]
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn validates_all_numbers_and_allows_self_correction() {
+        // Mutating one of two numbers MUST fail.
+        assert_eq!(
+            validate_cleanup_output(
+                "Cijena je 45 eura, a ne 54 eura.",
+                "Cijena je 45 eura, a ne 99 eura.",
+                &[],
+                &[]
+            ),
+            Err(ValidationFailure::MissingNumber("99".into()))
+        );
+        // Dropping one of two numbers without self-correction MUST fail.
+        assert_eq!(
+            validate_cleanup_output(
+                "Imamo 45 stolica i 54 stola.",
+                "Imamo 45 stolica.",
+                &[],
+                &[]
+            ),
+            Err(ValidationFailure::MissingNumber("54".into()))
+        );
+        // Self-correction dropping the corrected number MUST pass.
+        assert!(
+            validate_cleanup_output(
+                "Sastanak je u 14, ne, u 15 sati.",
+                "Sastanak je u 15 sati.",
+                &[],
+                &[]
             )
             .is_ok()
         );

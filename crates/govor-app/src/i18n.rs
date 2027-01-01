@@ -79,4 +79,61 @@ mod tests {
         assert!(!en.is_empty());
         assert_eq!(en, hr, "en.ftl and hr.ftl keys diverged");
     }
+
+    #[test]
+    fn ui_files_do_not_contain_hardcoded_english_labels() {
+        let ui_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+        let patterns = [
+            "ui.label(\"",
+            "ui.button(\"",
+            "RichText::new(\"",
+            ".hint_text(\"",
+            "stat_card(ui, \"",
+        ];
+        let mut offenders = Vec::new();
+        for entry in std::fs::read_dir(&ui_dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+                continue;
+            }
+            let content = std::fs::read_to_string(&path).unwrap();
+            for (line_no, line) in content.lines().enumerate() {
+                for pat in patterns {
+                    if let Some(idx) = line.find(pat) {
+                        let rest = &line[idx + pat.len()..];
+                        if let Some(end) = rest.find('"') {
+                            let literal = &rest[..end];
+                            // Allow pure symbols / brand / format placeholders.
+                            let has_alpha = literal.chars().any(|c| c.is_ascii_alphabetic());
+                            let is_brand_or_mod = matches!(
+                                literal,
+                                "Govor"
+                                    | "Ctrl"
+                                    | "Alt"
+                                    | "Shift"
+                                    | "Super/Win"
+                                    | "OK"
+                                    | "gemma4:e2b"
+                                    | "Zagreb"
+                                    | "zagrib, zagreba"
+                            );
+                            let is_fmt_only = literal.contains('{') && literal.contains('}');
+                            if has_alpha && !is_brand_or_mod && !is_fmt_only {
+                                offenders.push(format!(
+                                    "{}:{}: {pat}{literal}\"",
+                                    path.file_name().unwrap_or_default().to_string_lossy(),
+                                    line_no + 1
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "Found hardcoded UI strings:\n{}",
+            offenders.join("\n")
+        );
+    }
 }

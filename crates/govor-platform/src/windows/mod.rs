@@ -66,11 +66,13 @@ pub fn active_app_info() -> ActiveAppInfo {
                 app_id = full.rsplit('\\').next().unwrap_or(&full).to_string();
             }
         }
+        let available = !app_id.is_empty();
         ActiveAppInfo {
             is_terminal: is_terminal_class(&app_id),
+            window_id: hwnd.0 as u64,
             app_id,
             window_title,
-            available: !app_id.is_empty(),
+            available,
         }
     }
 }

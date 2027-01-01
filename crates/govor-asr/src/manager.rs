@@ -478,6 +478,39 @@ impl ModelManager {
         Ok((asr_path, vad_path, par_path))
     }
 
+    /// Resolves local paths for `tinylid` and `silero-vad` if both are already downloaded.
+    pub fn resolve_lid_local_paths(
+        &self,
+        entries: &[ManifestEntry],
+    ) -> Result<(PathBuf, PathBuf), ManagerError> {
+        let resolved = self.resolve_entries(entries);
+        let lid_entry = resolved.get("tinylid").ok_or_else(|| {
+            ManagerError::ModelUnavailable("tinylid".to_string(), tinyasr::version())
+        })?;
+        let vad_entry = resolved.get("silero-vad").ok_or_else(|| {
+            ManagerError::ModelUnavailable("silero-vad".to_string(), tinyasr::version())
+        })?;
+        let lid_path = match self.status_for(lid_entry) {
+            ModelStatus::Ready(p) | ModelStatus::UpdateAvailable { current: p, .. } => p,
+            ModelStatus::Missing => {
+                return Err(ManagerError::ModelUnavailable(
+                    "tinylid".to_string(),
+                    tinyasr::version(),
+                ));
+            }
+        };
+        let vad_path = match self.status_for(vad_entry) {
+            ModelStatus::Ready(p) | ModelStatus::UpdateAvailable { current: p, .. } => p,
+            ModelStatus::Missing => {
+                return Err(ManagerError::ModelUnavailable(
+                    "silero-vad".to_string(),
+                    tinyasr::version(),
+                ));
+            }
+        };
+        Ok((lid_path, vad_path))
+    }
+
     /// Ensures `tinylid` and `silero-vad` are downloaded for automatic language detection.
     pub async fn ensure_lid_ready(
         &self,
@@ -494,5 +527,144 @@ impl ModelManager {
         let vad_path = self.ensure_model(vad_entry, progress).await?;
         let lid_path = self.ensure_model(lid_entry, progress).await?;
         Ok((lid_path, vad_path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    fn gzip_bytes(raw: &[u8]) -> Vec<u8> {
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(raw).unwrap();
+        enc.finish().unwrap()
+    }
+
+    async fn spawn_range_server(payload: Vec<u8>) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut req_buf = vec![0u8; 2048];
+                let n = sock.read(&mut req_buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&req_buf[..n]);
+                let start = req
+                    .lines()
+                    .find_map(|l| {
+                        let lower = l.to_ascii_lowercase();
+                        lower
+                            .strip_prefix("range: bytes=")
+                            .and_then(|r| r.split('-').next())
+                            .and_then(|s| s.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                if start > 0 && start < payload.len() {
+                    let body = &payload[start..];
+                    let hdr = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nConnection: close\r\n\r\n",
+                        body.len(),
+                        start,
+                        payload.len() - 1,
+                        payload.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(body).await;
+                } else {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(&payload).await;
+                }
+            }
+        });
+        (format!("http://{addr}/test-model.bin.gz"), handle)
+    }
+
+    #[test]
+    fn model_cache_status_and_gc_work() {
+        let stamp = ModelManager::now_secs();
+        let dir =
+            std::env::temp_dir().join(format!("govor-mgr-cache-{stamp}-{}", std::process::id()));
+        let mgr = ModelManager::new(dir.clone()).unwrap();
+        let entry = ResolvedModel {
+            code: "hr".into(),
+            url: "https://example.invalid/hr.tzf.gz".into(),
+            version: 1,
+            shared_languages: vec!["hr".into()],
+        };
+        assert_eq!(mgr.status_for(&entry), ModelStatus::Missing);
+
+        // Write unpacked file + matching sidecar metadata.
+        let path = dir.join("hr.tzf");
+        fs::write(&path, b"dummy").unwrap();
+        let meta = ModelMeta {
+            model: entry.url.clone(),
+            version: 1,
+            size_bytes: 5,
+        };
+        fs::write(mgr.meta_path(&path), serde_json::to_string(&meta).unwrap()).unwrap();
+        assert_eq!(mgr.status_for(&entry), ModelStatus::Ready(path.clone()));
+
+        // Newer version reports UpdateAvailable.
+        let newer = ResolvedModel {
+            version: 2,
+            ..entry.clone()
+        };
+        assert!(matches!(
+            mgr.status_for(&newer),
+            ModelStatus::UpdateAvailable { .. }
+        ));
+
+        // Unreferenced file is cleaned by gc_unreferenced.
+        let stale = dir.join("old.tzf");
+        fs::write(&stale, b"stale").unwrap();
+        let mut map = HashMap::new();
+        map.insert("hr".to_string(), entry);
+        assert_eq!(mgr.gc_unreferenced(&map), 1);
+        assert!(!stale.exists());
+        assert!(path.exists());
+
+        mgr.delete_model_file(&path);
+        assert!(!path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn download_unpacks_and_resumes_from_partial_file() {
+        let stamp = ModelManager::now_secs();
+        let dir = std::env::temp_dir().join(format!("govor-mgr-dl-{stamp}-{}", std::process::id()));
+        let mgr = ModelManager::new(dir.clone()).unwrap();
+        let raw = b"hello-tinyasr-model-payload-0123456789".repeat(64);
+        let gz = gzip_bytes(&raw);
+        let (url, server) = spawn_range_server(gz.clone()).await;
+
+        let entry = ResolvedModel {
+            code: "test".into(),
+            url: url.clone(),
+            version: 1,
+            shared_languages: vec!["test".into()],
+        };
+
+        // Pre-seed partial file with first half to verify HTTP Range resume.
+        let partial = dir.join("test-model.bin.gz.partial");
+        fs::write(&partial, &gz[..gz.len() / 2]).unwrap();
+
+        let out = mgr.ensure_model(&entry, &|_| {}).await.unwrap();
+        assert!(out.exists());
+        assert_eq!(fs::read(&out).unwrap(), raw);
+        assert!(!partial.exists());
+        assert_eq!(mgr.status_for(&entry), ModelStatus::Ready(out));
+
+        server.abort();
+        let _ = fs::remove_dir_all(&dir);
     }
 }
