@@ -1,0 +1,44 @@
+[package]
+name = "govor-spikes"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "spike_tinyasr"
+path = "src/bin/spike_tinyasr.rs"
+
+[[bin]]
+name = "spike_hotkeys"
+path = "src/bin/spike_hotkeys.rs"
+
+[[bin]]
+name = "spike_paste"
+path = "src/bin/spike_paste.rs"
+
+[[bin]]
+name = "spike_overlay"
+path = "src/bin/spike_overlay.rs"
+
+[[bin]]
+name = "spike_audio"
+path = "src/bin/spike_audio.rs"
+
+[dependencies]
+tinyasr = { workspace = true }
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+reqwest = { workspace = true }
+flate2 = { workspace = true }
+futures-util = { workspace = true }
+hound = { workspace = true }
+rubato = { workspace = true }
+tiny-skia = { workspace = true }
+fontdue = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+pulseaudio = { workspace = true }
+x11rb = { workspace = true }
+ashpd = { workspace = true }

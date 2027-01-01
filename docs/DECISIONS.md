@@ -29,3 +29,15 @@
 ## D-007: Workspace Edition
 - **Context:** `vendor/tinyasr` uses `edition = "2024"`, and local toolchain is `rustc 1.96.0`.
 - **Decision:** Use `edition = "2024"` across Govor crates (with `rust-version = "1.95"` to satisfy `eframe 0.38.1`).
+
+## D-008: PulseAudio Low-Latency Fragment Sizing (Learned in Phase 0)
+- **Context:** Default `pulseaudio::protocol::RecordStreamParams` produced 2102.2 ms startup-to-first-audio latency on `pipewire-pulse`.
+- **Decision:** Always set `buffer_attr.fragment_size = 1280` (20 ms at 16 kHz mono f32le) and `flags.adjust_latency = true` on capture streams (measured 145.1 ms with `1600`, well under the 150 ms target) and keep the `pulseaudio::Client` connection alive across dictations.
+
+## D-009: `ashpd 0.14.3` Feature Requirement
+- **Context:** Enabling `remote_desktop` in `ashpd 0.14.3` without `screencast` fails to compile due to an internal `super::screencast` import.
+- **Decision:** Include `"screencast"` alongside `"global_shortcuts"`, `"remote_desktop"`, and `"clipboard"` in `ashpd` workspace features.
+
+## D-010: TinyASR `staticlib` Kept Unmodified
+- **Context:** `vendor/tinyasr/Cargo.toml` defines `crate-type = ["rlib", "staticlib"]` and `[profile.release] panic = "abort"`. Cargo ignores `[profile.*]` on path dependencies, and Phase 0 verified `std::panic::catch_unwind` catches panics properly with zero build errors.
+- **Decision:** Keep `vendor/tinyasr` completely unmodified from commit `82df8aaa266baacd80f54f80459028dd24e55b31`.

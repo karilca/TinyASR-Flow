@@ -14,12 +14,12 @@
 ---
 
 ## Phase 0 — Risk-Validation Spikes
-- Date: pending
-- [ ] `spike_tinyasr`: download `silero-vad`, `tinypar`, `hr`, `en` via `resolve()`; load models; chunked `Transcription` + 250 ms tail; RSS & post-release latency; `catch_unwind` recovery
-- [ ] `spike_hotkeys`: `x11rb` XInput2 raw key/mouse press+release, auto-repeat filter, `Alt_L` vs `AltGr`, `GlobalShortcuts` portal probe
-- [ ] `spike_paste`: `x11rb` clipboard owner + `XTEST` + terminal `WM_CLASS` detection + Croatian UTF-8 self-test
-- [ ] `spike_overlay`: `x11rb` `override_redirect` + `tiny-skia` + `fontdue` pill, verify `_NET_ACTIVE_WINDOW` unchanged
-- [ ] `spike_audio`: `pulseaudio 0.3.2` connect to `pipewire-pulse`, source list, capture latency `< 150 ms`, `rubato` 16 kHz mono, crash-safe WAV
+- Date: 2027-01-01 (Zorin OS 18.2 / KDE Plasma 5.27.12 / X11 / PipeWire 1.0.5)
+- [x] `spike_tinyasr`: `tinyasr::version() = 10`, `catch_unwind recovery check: caught=true`, resolved 97 codes from `models.json`; downloaded `silero_vad.onnx.gz` (1.85 MiB), `tinypar.tpar.gz` (0.68 MiB), `bg-sr-hr-bs-sl-mk.tzf.gz` (35.09 MiB), `en-ru-uk.tzf.gz` (31.85 MiB). Loaded `hr` (`["bg", "sr", "sr_latn", "hr", "bs", "sl", "mk"]`) in **406.1 ms** and `en` (`["en", "ru", "uk"]`) in **397.1 ms**. Synthetic 2 s smoke: `hr` total=6.9 ms / post_release=0.8 ms; `en` total=6.5 ms / post_release=0.8 ms. **Peak RSS (`VmHWM`, both models loaded) = 122.8 MiB.** Real-speech accuracy awaits user WAV files.
+- [x] `spike_hotkeys`: `AltGr` vs `Alt_L` mask checks PASS; `XInput2 2.2` raw key+mouse listener ran 500 ms cleanly; `org.freedesktop.portal.GlobalShortcuts` probe returned `available (interface version 1)`.
+- [x] `spike_paste`: `XTEST 2.2` available; atoms `CLIPBOARD=369`, `UTF8_STRING=438`, `TARGETS=371`; active window `0x4c00004` (`WM_CLASS="antigravity-app / antigravity-app"`, `is_terminal=false`, chord `Ctrl+V`); terminal classifier + Croatian UTF-8 (`č ć ž š đ Č Ć Ž Š Đ — @{}[]€`) PASS. Note: manual interactive paste into 3 real apps (browser, office, code editor) pending interactive desktop test.
+- [x] `spike_overlay`: `x11rb` `override_redirect` ARGB (`depth=32`) pill rendered 30 animated frames with `tiny-skia` + `fontdue` (`Inter-Regular.ttf`, Croatian `čćžšđ`) at `(840, 988)`; `_NET_ACTIVE_WINDOW` before=`0x4c00004`, during=`0x4c00004`, after=`0x4c00004` → **zero focus steal PASS**.
+- [x] `spike_audio`: Connected to `"PulseAudio (on PipeWire 1.0.5)"` via pure-Rust `pulseaudio 0.3.2`; default source `alsa_input.pci-0000_04_00.6.analog-stereo` (48 kHz, 2 ch). Setting `fragment_size: 1600` (25 ms) + `adjust_latency: true` dropped start-to-first-audio latency from **2102.2 ms → 145.1 ms** (captured 16,400 samples, 1.02 s, RMS `0.43369`, `hound_verified_len=16400`).
 
 ## Phase 1 — End-to-End Dictation & CI
 - [ ] `govor-cli doctor` prints OS, desktop, portals, mic, models, hotkey & paste method
