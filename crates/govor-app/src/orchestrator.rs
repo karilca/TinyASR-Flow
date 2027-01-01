@@ -11,7 +11,10 @@ use govor_audio::{AudioCapture, CrashSafeWavWriter};
 use govor_core::config::AppConfig;
 use govor_core::ipc::{IpcCommand, IpcResponse};
 use govor_core::models_manifest::{ManifestEntry, normalize_lang_code};
-use govor_core::pipeline::run_basic_pipeline;
+use govor_core::pipeline::{
+    DictEntry as CoreDictEntry, SnippetDef, finish_post_ai_pipeline, run_pre_ai_pipeline,
+    top_context_phrases,
+};
 use govor_core::state::{AppState, Effect, InputEvent, RecordingMode, StateMachine};
 use govor_platform::{HotkeyEvent, HotkeyListener, OverlayAction, OverlayTheme, OverlayView};
 use govor_store::{HistoryEntry, Store};
@@ -60,6 +63,7 @@ pub struct Orchestrator {
     tail_deadline: Option<Instant>,
     levels: VecDeque<f32>,
     pub last_dictation: String,
+    pub last_press_enter: bool,
     pub last_error: Option<String>,
     pub status_banner: String,
     pub download_progress: Option<DownloadProgress>,
@@ -160,6 +164,7 @@ impl Orchestrator {
             tail_deadline: None,
             levels: VecDeque::with_capacity(24),
             last_dictation: String::new(),
+            last_press_enter: false,
             last_error: None,
             status_banner: "Ready".to_string(),
             download_progress: None,
@@ -486,14 +491,19 @@ impl Orchestrator {
                     Vec::new()
                 };
 
-                let dict_phrases: Vec<String> = self
+                let core_dict: Vec<CoreDictEntry> = self
                     .store
                     .list_dictionary()
                     .unwrap_or_default()
                     .into_iter()
-                    .take(64)
-                    .map(|d| d.write_as)
+                    .map(|d| CoreDictEntry {
+                        write_as: d.write_as,
+                        heard_as: d.heard_as,
+                        language: d.language,
+                        uses: d.uses,
+                    })
                     .collect();
+                let dict_phrases = top_context_phrases(&core_dict, 64);
 
                 let mut lang_paths = std::collections::HashMap::new();
                 for code in &self.config.selected_languages {
@@ -560,7 +570,7 @@ impl Orchestrator {
             }
             Effect::BeginInject => {
                 let text = self.last_dictation.clone();
-                match govor_platform::inject_text(&text, false) {
+                match govor_platform::inject_text(&text, self.last_press_enter) {
                     Ok(()) => {
                         self.status_banner = "Pasted".to_string();
                     }
@@ -570,6 +580,7 @@ impl Orchestrator {
                         let _ = govor_platform::set_clipboard_text(&text);
                     }
                 }
+                self.last_press_enter = false;
                 let _ = self.state_machine.handle(InputEvent::InjectCompleted);
             }
             Effect::WarnApproachingLimit => {
@@ -807,7 +818,38 @@ impl Orchestrator {
                     self.sync_overlay();
                 }
                 AsrEvent::Completed(res) => {
-                    let pipeline = run_basic_pipeline(&res.words);
+                    let core_dict: Vec<CoreDictEntry> = self
+                        .store
+                        .list_dictionary()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|d| CoreDictEntry {
+                            write_as: d.write_as,
+                            heard_as: d.heard_as,
+                            language: d.language,
+                            uses: d.uses,
+                        })
+                        .collect();
+                    let snippets: Vec<SnippetDef> = self
+                        .store
+                        .list_snippets()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|s| SnippetDef {
+                            trigger: s.trigger,
+                            body: s.body,
+                        })
+                        .collect();
+                    let pre = run_pre_ai_pipeline(
+                        &res.words,
+                        &res.language,
+                        self.config.cleanup_level,
+                        &core_dict,
+                        &snippets,
+                        self.config.allow_press_enter_command,
+                    );
+                    let pipeline = finish_post_ai_pipeline(&pre, &pre.protected_text, None);
+                    self.last_press_enter = pipeline.press_enter_after;
                     if self.pending_retry_ids.remove(&res.id) {
                         let _ = self
                             .store

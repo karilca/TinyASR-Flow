@@ -1,0 +1,48 @@
+# Spoken commands for English (pause-gated using word timestamps).
+language = "en"
+pause_threshold_secs = 0.25
+
+[[commands]]
+phrases = ["period", "full stop"]
+action = "punct"
+value = "."
+
+[[commands]]
+phrases = ["comma"]
+action = "punct"
+value = ","
+
+[[commands]]
+phrases = ["question mark"]
+action = "punct"
+value = "?"
+
+[[commands]]
+phrases = ["exclamation point", "exclamation mark"]
+action = "punct"
+value = "!"
+
+[[commands]]
+phrases = ["colon"]
+action = "punct"
+value = ":"
+
+[[commands]]
+phrases = ["new line"]
+action = "newline"
+value = "\n"
+
+[[commands]]
+phrases = ["new paragraph"]
+action = "newline"
+value = "\n\n"
+
+[[commands]]
+phrases = ["press enter"]
+action = "press_enter"
+value = ""
+
+[[commands]]
+phrases = ["scratch that"]
+action = "scratch_sentence"
+value = ""

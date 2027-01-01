@@ -1,6 +1,8 @@
+pub mod dictionary;
 pub mod first_run;
 pub mod history;
 pub mod settings;
+pub mod snippets;
 
 use egui::{CentralPanel, Color32, Panel, RichText, ScrollArea, Vec2};
 use govor_core::APP_NAME;
@@ -13,6 +15,8 @@ use crate::orchestrator::Orchestrator;
 pub enum ActiveTab {
     Dictate,
     History,
+    Dictionary,
+    Snippets,
     Settings,
 }
 
@@ -21,6 +25,8 @@ pub struct GovorApp {
     tab: ActiveTab,
     i18n: I18n,
     history_state: history::HistoryUiState,
+    dict_state: dictionary::DictionaryUiState,
+    snippet_state: snippets::SnippetsUiState,
     settings_state: settings::SettingsUiState,
     first_run_state: first_run::FirstRunState,
 }
@@ -45,6 +51,8 @@ impl GovorApp {
             tab: ActiveTab::Dictate,
             i18n,
             history_state: history::HistoryUiState::default(),
+            dict_state: dictionary::DictionaryUiState::default(),
+            snippet_state: snippets::SnippetsUiState::default(),
             settings_state: settings::SettingsUiState::default(),
             first_run_state: first_run::FirstRunState::default(),
         }
@@ -89,6 +97,16 @@ impl eframe::App for GovorApp {
                     &mut self.tab,
                     ActiveTab::History,
                     self.i18n.t("tab-history"),
+                );
+                ui.selectable_value(
+                    &mut self.tab,
+                    ActiveTab::Dictionary,
+                    self.i18n.t("tab-dictionary"),
+                );
+                ui.selectable_value(
+                    &mut self.tab,
+                    ActiveTab::Snippets,
+                    self.i18n.t("tab-snippets"),
                 );
                 ui.selectable_value(
                     &mut self.tab,
@@ -151,6 +169,16 @@ impl eframe::App for GovorApp {
                 ActiveTab::History => {
                     ScrollArea::vertical().show(ui, |ui| {
                         history::render(ui, &mut self.orch, &mut self.history_state);
+                    });
+                }
+                ActiveTab::Dictionary => {
+                    ScrollArea::vertical().show(ui, |ui| {
+                        dictionary::render(ui, &mut self.orch, &mut self.dict_state, &self.i18n);
+                    });
+                }
+                ActiveTab::Snippets => {
+                    ScrollArea::vertical().show(ui, |ui| {
+                        snippets::render(ui, &mut self.orch, &mut self.snippet_state, &self.i18n);
                     });
                 }
                 ActiveTab::Settings => {

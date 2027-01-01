@@ -133,6 +133,23 @@ fn read_selection_bytes(
 }
 
 pub fn read_primary_selection() -> Option<String> {
+    // Never read selection text from password managers / pinentry dialogs.
+    if let Ok(info) = active_app_info() {
+        let hay = format!("{} {}", info.app_id, info.window_title).to_ascii_lowercase();
+        if [
+            "password",
+            "passphrase",
+            "pinentry",
+            "keepass",
+            "bitwarden",
+            "1password",
+        ]
+        .iter()
+        .any(|k| hay.contains(k))
+        {
+            return None;
+        }
+    }
     let (conn, screen_num) = x11rb::connect(None).ok()?;
     let root = conn.setup().roots[screen_num].root;
     let primary = intern(&conn, "PRIMARY").ok()?;

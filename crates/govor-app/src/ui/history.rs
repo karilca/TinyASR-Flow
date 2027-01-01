@@ -12,6 +12,7 @@ pub struct HistoryUiState {
     pub editing_id: Option<String>,
     pub editing_text: String,
     pub retry_lang: String,
+    pub suggested_dict_pair: Option<(String, String, String)>,
 }
 
 fn day_label(dt: chrono::DateTime<Utc>) -> String {
@@ -50,6 +51,27 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut HistoryUiState) {
     });
 
     ui.add_space(6.0);
+    if let Some((heard, write_as, lang)) = st.suggested_dict_pair.clone() {
+        ui.group(|ui| {
+            ui.horizontal(|ui| {
+                ui.label(format!("Add \"{heard} → {write_as}\" to Dictionary?"));
+                if ui.button("Add").clicked() {
+                    let _ = orch.store.upsert_dictionary(&govor_store::DictionaryEntry {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        write_as,
+                        heard_as: vec![heard],
+                        language: lang,
+                        uses: 1,
+                    });
+                    st.suggested_dict_pair = None;
+                }
+                if ui.button("Dismiss").clicked() {
+                    st.suggested_dict_pair = None;
+                }
+            });
+        });
+    }
+
     let items = orch.store.list_history(&st.search, 200).unwrap_or_default();
     if items.is_empty() {
         ui.label(RichText::new("No dictations recorded yet.").weak());
@@ -108,6 +130,12 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut HistoryUiState) {
                 );
                 ui.horizontal(|ui| {
                     if ui.button("Save").clicked() {
+                        if let Some((old_w, new_w)) = govor_core::pipeline::detect_edited_word_pair(
+                            &item.final_text,
+                            &st.editing_text,
+                        ) {
+                            st.suggested_dict_pair = Some((old_w, new_w, item.language.clone()));
+                        }
                         let _ = orch.store.update_history_text(&item.id, &st.editing_text);
                         st.editing_id = None;
                     }

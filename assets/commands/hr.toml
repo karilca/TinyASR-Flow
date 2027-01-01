@@ -1,0 +1,48 @@
+# Spoken commands for Croatian (pause-gated using word timestamps).
+language = "hr"
+pause_threshold_secs = 0.25
+
+[[commands]]
+phrases = ["točka"]
+action = "punct"
+value = "."
+
+[[commands]]
+phrases = ["zarez"]
+action = "punct"
+value = ","
+
+[[commands]]
+phrases = ["upitnik"]
+action = "punct"
+value = "?"
+
+[[commands]]
+phrases = ["uskličnik"]
+action = "punct"
+value = "!"
+
+[[commands]]
+phrases = ["dvotočka"]
+action = "punct"
+value = ":"
+
+[[commands]]
+phrases = ["novi red"]
+action = "newline"
+value = "\n"
+
+[[commands]]
+phrases = ["novi odlomak"]
+action = "newline"
+value = "\n\n"
+
+[[commands]]
+phrases = ["pritisni enter"]
+action = "press_enter"
+value = ""
+
+[[commands]]
+phrases = ["obriši to"]
+action = "scratch_sentence"
+value = ""

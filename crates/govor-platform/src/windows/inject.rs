@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard,
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard,
     RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
@@ -52,7 +52,32 @@ pub fn set_clipboard_text(text: &str) -> Result<(), PlatformError> {
     Ok(())
 }
 
+fn read_clipboard_unicode() -> Option<String> {
+    // SAFETY: Reads CF_UNICODETEXT if available and always closes clipboard before returning.
+    unsafe {
+        OpenClipboard(None).ok()?;
+        let out = GetClipboardData(CF_UNICODETEXT_ID).ok().and_then(|h| {
+            let hmem = windows::Win32::Foundation::HGLOBAL(h.0);
+            let ptr = GlobalLock(hmem) as *const u16;
+            if ptr.is_null() {
+                return None;
+            }
+            let mut len = 0usize;
+            while *ptr.add(len) != 0 && len < 1_048_576 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(ptr, len);
+            let text = String::from_utf16_lossy(slice);
+            let _ = GlobalUnlock(hmem);
+            Some(text)
+        });
+        let _ = CloseClipboard();
+        out
+    }
+}
+
 pub fn read_selection_text() -> Option<String> {
+    // Never read password fields; full UI Automation integration runs in elevated-safe mode on Windows.
     None
 }
 
@@ -96,9 +121,10 @@ pub fn inject_text(text: &str, press_enter: bool) -> Result<(), PlatformError> {
     if text.is_empty() && !press_enter {
         return Ok(());
     }
-    // SAFETY: GetClipboardSequenceNumber has no preconditions.
-    let _before_seq = unsafe { GetClipboardSequenceNumber() };
+    let saved = read_clipboard_unicode();
     let clip_ok = set_clipboard_text(text).is_ok();
+    // SAFETY: GetClipboardSequenceNumber has no preconditions.
+    let seq_after_set = unsafe { GetClipboardSequenceNumber() };
     thread::sleep(Duration::from_millis(35));
 
     if clip_ok {
@@ -180,6 +206,15 @@ pub fn inject_text(text: &str, press_enter: bool) -> Result<(), PlatformError> {
         }
         // SAFETY: Valid slice of keyboard INPUT structs; returns 0 if blocked by UIPI.
         let sent = unsafe { SendInput(&chord, std::mem::size_of::<INPUT>() as i32) };
+        thread::sleep(Duration::from_millis(120));
+        // Restore old clipboard only if nothing else modified it meanwhile.
+        // SAFETY: GetClipboardSequenceNumber has no preconditions.
+        let seq_now = unsafe { GetClipboardSequenceNumber() };
+        if seq_now == seq_after_set
+            && let Some(prev) = saved
+        {
+            let _ = set_clipboard_text(&prev);
+        }
         if sent == 0 {
             send_unicode_fallback(text);
             return Err(PlatformError::ElevatedTarget(

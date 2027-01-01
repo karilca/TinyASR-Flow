@@ -45,11 +45,12 @@
 - [x] EN/HR Fluent localization (`assets/locales/en.ftl`, `hr.ftl`) with automated key-parity unit test (`en_and_hr_locales_have_exact_key_parity`).
 
 ## Phase 4 — Text Features
-- [ ] Dictionary (exact + multi-form Croatian), top 64 `set_context_phrases`, CSV import/export
-- [ ] Snippets (up to 4,000 chars, placeholder protection across AI)
-- [ ] Spoken commands (`en.toml`, `hr.toml`), pause gating (`"točka dnevnog reda"` literal vs pause command)
-- [ ] Light cleanup preserves `"ovaj"` / `"znači"`, removes fillers/repeats
-- [ ] Cursor spacing/capitalization & password-field exclusion
+- Date: 2027-01-01
+- [x] Dictionary (exact + multi-form Croatian `"heard as → write as"`, top 64 hints to `set_context_phrases`, CSV import/export, Dictionary UI tab + History edit-to-dictionary prompt).
+- [x] Snippets (up to 4,000 chars with line breaks, `⟪GOVOR_SNIPPET_N⟫` placeholder protection & verbatim Stage 6 expansion, Snippets UI tab).
+- [x] Spoken commands (`assets/commands/en.toml`, `assets/commands/hr.toml`), word-timestamp pause gating (`"točka dnevnog reda"` literal vs paused `"točka"` -> `.` without doubling; `obriši to`/`scratch that`; opt-in `press enter`/`pritisni enter`).
+- [x] Light cleanup removes fillers (`um`, `uh`, `hmm`, `eee`) & immediate repeats while preserving `"ovaj"` / `"znači"`.
+- [x] Cursor-context spacing/capitalization & password-title/field exclusion (`read_primary_selection`, Win32 clipboard sequence-checked restore).
 
 ## Phase 5 — AI Features
 - [ ] Local OpenAI-compatible engine (`127.0.0.1:11434/v1`), loopback-only guard
