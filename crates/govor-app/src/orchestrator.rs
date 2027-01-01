@@ -346,6 +346,11 @@ impl Orchestrator {
         #[cfg(target_os = "windows")]
         let hotkeys = govor_platform::windows::hooks::WindowsHotkeyListener::start(
             config.push_to_talk.clone(),
+            config.hands_free.clone(),
+            config.double_tap_hands_free,
+            config.command_mode.clone(),
+            config.paste_last.clone(),
+            config.switch_language.clone(),
         )
         .ok();
 
@@ -371,7 +376,10 @@ impl Orchestrator {
             config.selected_languages.clone(),
         );
         #[cfg(target_os = "windows")]
-        let tray = govor_platform::windows::tray::WindowsTrayHandle::spawn();
+        let tray = govor_platform::windows::tray::WindowsTrayHandle::spawn(
+            config.active_language.clone(),
+            config.selected_languages.clone(),
+        );
 
         let (dl_tx, dl_rx) = unbounded();
         let (manifest_tx, manifest_rx) = unbounded();
@@ -534,18 +542,22 @@ impl Orchestrator {
         {
             self.hotkeys.as_ref().map(|h| h.activity_seq()).unwrap_or(0)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "windows")]
+        {
+            self.hotkeys.as_ref().map(|h| h.activity_seq()).unwrap_or(0)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         {
             0
         }
     }
 
     fn set_suppress_activity(&self, suppress: bool) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         if let Some(ref hk) = self.hotkeys {
             hk.set_suppress_activity(suppress);
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         let _ = suppress;
     }
 
@@ -2080,7 +2092,7 @@ impl Orchestrator {
     }
 
     fn sync_tray(&self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         if let Some(ref tray) = self.tray {
             tray.set_status(
                 self.state_machine.is_active(),

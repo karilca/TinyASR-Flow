@@ -1,21 +1,121 @@
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard,
-    RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
+    GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
-use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput,
-    VK_CONTROL, VK_RETURN, VK_V,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+    KEYEVENTF_UNICODE, SendInput, VK_C, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
+    VK_RCONTROL, VK_RETURN, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_V,
 };
 use windows::core::w;
 
 use crate::{InjectReport, PlatformError};
 
 const CF_UNICODETEXT_ID: u32 = 13;
+const MAX_SNAPSHOT_BYTES: usize = 32 * 1024 * 1024;
+const MODIFIER_VKS: &[i32] = &[
+    VK_LCONTROL.0 as i32,
+    VK_RCONTROL.0 as i32,
+    VK_LMENU.0 as i32,
+    VK_RMENU.0 as i32,
+    VK_LSHIFT.0 as i32,
+    VK_RSHIFT.0 as i32,
+    VK_LWIN.0 as i32,
+    VK_RWIN.0 as i32,
+];
+
+fn is_gdi_handle_format(fmt: u32) -> bool {
+    // Non-HGLOBAL clipboard formats that cannot be copied via GlobalLock/memcpy.
+    matches!(fmt, 2 | 3 | 9 | 14 | 0x0080 | 0x0082 | 0x0083 | 0x008E)
+}
+
+fn wait_for_modifiers_released(timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        // SAFETY: GetAsyncKeyState is a read-only Win32 key state query.
+        let any_down = unsafe {
+            MODIFIER_VKS
+                .iter()
+                .any(|&vk| (GetAsyncKeyState(vk) & -32768) != 0)
+        };
+        if !any_down {
+            return;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+type ClipboardFormats = Vec<(u32, Vec<u8>)>;
+
+fn snapshot_clipboard_formats() -> Result<Option<ClipboardFormats>, ()> {
+    // SAFETY: Enumerates and copies memory-backed clipboard formats while clipboard is open.
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return Err(());
+        }
+        let mut formats = Vec::new();
+        let mut total = 0usize;
+        let mut fmt = EnumClipboardFormats(0);
+        while fmt != 0 {
+            if is_gdi_handle_format(fmt) {
+                let _ = CloseClipboard();
+                return Err(());
+            }
+            if let Ok(h) = GetClipboardData(fmt) {
+                let hmem = windows::Win32::Foundation::HGLOBAL(h.0);
+                let sz = GlobalSize(hmem);
+                if sz > 0 && sz <= MAX_SNAPSHOT_BYTES {
+                    if total + sz > MAX_SNAPSHOT_BYTES {
+                        let _ = CloseClipboard();
+                        return Err(());
+                    }
+                    let ptr = GlobalLock(hmem) as *const u8;
+                    if !ptr.is_null() {
+                        let slice = std::slice::from_raw_parts(ptr, sz);
+                        formats.push((fmt, slice.to_vec()));
+                        total += sz;
+                        let _ = GlobalUnlock(hmem);
+                    }
+                }
+            }
+            fmt = EnumClipboardFormats(fmt);
+        }
+        let _ = CloseClipboard();
+        if formats.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(formats))
+        }
+    }
+}
+
+fn restore_clipboard_formats(formats: &[(u32, Vec<u8>)]) {
+    // SAFETY: Copies each saved format into its own GMEM_MOVEABLE allocation while clipboard is open.
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return;
+        }
+        let _ = EmptyClipboard();
+        for (fmt, bytes) in formats {
+            if let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, bytes.len()) {
+                let ptr = GlobalLock(hmem) as *mut u8;
+                if !ptr.is_null() {
+                    std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+                    let _ = GlobalUnlock(hmem);
+                    let _ = SetClipboardData(*fmt, Some(HANDLE(hmem.0)));
+                }
+            }
+        }
+        let _ = CloseClipboard();
+    }
+}
 
 pub fn set_clipboard_text(text: &str) -> Result<(), PlatformError> {
     let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
@@ -76,9 +176,85 @@ fn read_clipboard_unicode() -> Option<String> {
     }
 }
 
+fn send_key_chord(
+    keys: &[(
+        windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY,
+        bool,
+    )],
+) -> u32 {
+    let inputs: Vec<INPUT> = keys
+        .iter()
+        .map(|&(vk, up)| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: if up {
+                        KEYEVENTF_KEYUP
+                    } else {
+                        Default::default()
+                    },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        })
+        .collect();
+    // SAFETY: Valid slice of keyboard INPUT structs passed to SendInput.
+    unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) }
+}
+
 pub fn read_selection_text() -> Option<String> {
-    // Never read password fields; full UI Automation integration runs in elevated-safe mode on Windows.
-    None
+    let info = crate::windows::active_app_info();
+    let hay = format!("{} {}", info.app_id, info.window_title).to_ascii_lowercase();
+    if [
+        "password",
+        "passphrase",
+        "pinentry",
+        "keepass",
+        "bitwarden",
+        "1password",
+    ]
+    .iter()
+    .any(|k| hay.contains(k))
+    {
+        return None;
+    }
+
+    wait_for_modifiers_released(Duration::from_millis(300));
+    let saved = snapshot_clipboard_formats().ok()?;
+    // SAFETY: GetClipboardSequenceNumber has no preconditions.
+    let seq_before = unsafe { GetClipboardSequenceNumber() };
+    let sent = send_key_chord(&[
+        (VK_CONTROL, false),
+        (VK_C, false),
+        (VK_C, true),
+        (VK_CONTROL, true),
+    ]);
+    if sent == 0 {
+        return None;
+    }
+
+    let deadline = Instant::now() + Duration::from_millis(150);
+    let mut changed = false;
+    while Instant::now() < deadline {
+        // SAFETY: GetClipboardSequenceNumber has no preconditions.
+        if unsafe { GetClipboardSequenceNumber() } != seq_before {
+            changed = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let copied = if changed {
+        read_clipboard_unicode()
+    } else {
+        None
+    };
+    if let Some(ref fmts) = saved {
+        restore_clipboard_formats(fmts);
+    }
+    copied.filter(|s| !s.is_empty())
 }
 
 fn send_unicode_fallback(text: &str) {
@@ -121,99 +297,57 @@ pub fn inject_text(text: &str, press_enter: bool) -> Result<InjectReport, Platfo
     if text.is_empty() && !press_enter {
         return Ok(InjectReport::default());
     }
-    let saved = read_clipboard_unicode();
+    let info = crate::windows::active_app_info();
+    wait_for_modifiers_released(Duration::from_millis(600));
+
+    let saved = match snapshot_clipboard_formats() {
+        Ok(s) => s,
+        Err(()) => {
+            tracing::warn!(
+                target_win = format_args!("0x{:x}", info.window_id),
+                target_class = %info.app_id,
+                "clipboard contains non-copyable format; falling back to SendInput Unicode typing"
+            );
+            send_unicode_fallback(text);
+            if press_enter {
+                let _ = send_key_chord(&[(VK_RETURN, false), (VK_RETURN, true)]);
+            }
+            return Ok(InjectReport {
+                clipboard_requested: true,
+                target_window: info.window_id,
+                fallback_typed: true,
+            });
+        }
+    };
+
     let clip_ok = set_clipboard_text(text).is_ok();
     // SAFETY: GetClipboardSequenceNumber has no preconditions.
     let seq_after_set = unsafe { GetClipboardSequenceNumber() };
-    thread::sleep(Duration::from_millis(35));
+    thread::sleep(Duration::from_millis(20));
 
     if clip_ok {
-        let mut chord = vec![
-            INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: VK_CONTROL,
-                        wScan: 0,
-                        dwFlags: Default::default(),
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            },
-            INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: VK_V,
-                        wScan: 0,
-                        dwFlags: Default::default(),
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            },
-            INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: VK_V,
-                        wScan: 0,
-                        dwFlags: KEYEVENTF_KEYUP,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            },
-            INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: VK_CONTROL,
-                        wScan: 0,
-                        dwFlags: KEYEVENTF_KEYUP,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            },
-        ];
-        if press_enter {
-            chord.push(INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: VK_RETURN,
-                        wScan: 0,
-                        dwFlags: Default::default(),
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            });
-            chord.push(INPUT {
-                r#type: INPUT_KEYBOARD,
-                Anonymous: INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: VK_RETURN,
-                        wScan: 0,
-                        dwFlags: KEYEVENTF_KEYUP,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            });
+        let mut chord = vec![(VK_CONTROL, false)];
+        if info.is_terminal {
+            chord.push((VK_SHIFT, false));
         }
-        // SAFETY: Valid slice of keyboard INPUT structs; returns 0 if blocked by UIPI.
-        let sent = unsafe { SendInput(&chord, std::mem::size_of::<INPUT>() as i32) };
+        chord.push((VK_V, false));
+        chord.push((VK_V, true));
+        if info.is_terminal {
+            chord.push((VK_SHIFT, true));
+        }
+        chord.push((VK_CONTROL, true));
+        if press_enter {
+            chord.push((VK_RETURN, false));
+            chord.push((VK_RETURN, true));
+        }
+        let sent = send_key_chord(&chord);
         thread::sleep(Duration::from_millis(120));
-        // Restore old clipboard only if nothing else modified it meanwhile.
         // SAFETY: GetClipboardSequenceNumber has no preconditions.
         let seq_now = unsafe { GetClipboardSequenceNumber() };
         if seq_now == seq_after_set
-            && let Some(prev) = saved
+            && let Some(ref fmts) = saved
         {
-            let _ = set_clipboard_text(&prev);
+            restore_clipboard_formats(fmts);
         }
         if sent == 0 {
             send_unicode_fallback(text);
@@ -221,17 +355,27 @@ pub fn inject_text(text: &str, press_enter: bool) -> Result<InjectReport, Platfo
                 "Target window may be running as Administrator".to_string(),
             ));
         }
+        tracing::info!(
+            target_win = format_args!("0x{:x}", info.window_id),
+            target_class = %info.app_id,
+            is_terminal = info.is_terminal,
+            saved_formats = saved.as_ref().map_or(0, Vec::len),
+            "Windows paste completed"
+        );
+        Ok(InjectReport {
+            clipboard_requested: true,
+            target_window: info.window_id,
+            fallback_typed: false,
+        })
     } else {
         send_unicode_fallback(text);
-        return Ok(InjectReport {
+        if press_enter {
+            let _ = send_key_chord(&[(VK_RETURN, false), (VK_RETURN, true)]);
+        }
+        Ok(InjectReport {
             clipboard_requested: false,
-            target_window: 0,
+            target_window: info.window_id,
             fallback_typed: true,
-        });
+        })
     }
-    Ok(InjectReport {
-        clipboard_requested: true,
-        target_window: 0,
-        fallback_typed: false,
-    })
 }
