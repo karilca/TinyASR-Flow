@@ -53,11 +53,12 @@
 - [x] Cursor-context spacing/capitalization & password-title/field exclusion (`read_primary_selection`, Win32 clipboard sequence-checked restore).
 
 ## Phase 5 — AI Features
-- [ ] Local OpenAI-compatible engine (`127.0.0.1:11434/v1`), loopback-only guard
-- [ ] Prompt-injection immunity tests, snippet preservation, number/dictionary validation, 4 s / 30 s timeouts
-- [ ] Medium & High cleanup, per-app Styles (code/terminal/AI chat plain text, GNOME notice)
-- [ ] Command Mode & Transforms (built-in Polish, Turn into an AI prompt, custom)
-- [ ] Live Ollama Gemma vs Qwen benchmark: **not executed on this machine** (Ollama not installed); run `govor-cli bench-ai` once Ollama is available
+- Date: 2027-01-01
+- [x] `crates/govor-ai` OpenAI-compatible engine (`127.0.0.1:11434/v1` default), strict loopback-only URL guard unless `allow_remote_ai == true`.
+- [x] Delimiter prompt (`<transcript_data>...</transcript_data>`, `temperature: 0.0`, `think: false`), `validator.rs` (empty, poem expansion, script drift, snippet placeholder, number, dictionary word checks), 4 s / 30 s timeouts.
+- [x] In-process mock `127.0.0.1` HTTP integration tests pass (prompt-injection rejection, model list, remote-URL block, Command Mode).
+- [x] Medium/High cleanup, per-app Styles rules editor (code/terminal/AI chat plain text, GNOME Wayland notice), Command Mode, Transforms (built-in `Polish` & `Turn into an AI prompt` + custom CRUD).
+- [ ] Live Ollama Gemma vs Qwen benchmark: **not executed on this machine** (Ollama not installed); run `govor-cli bench-ai` once Ollama is available. See `docs/AI_BENCHMARK.md`.
 
 ## Phase 6 — Finish
 - [ ] Scratchpad (tabbed notes, autosave, dictation)

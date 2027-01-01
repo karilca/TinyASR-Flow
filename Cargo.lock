@@ -1950,6 +1950,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "govor-ai"
+version = "0.1.0"
+dependencies = [
+ "govor-core",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.30",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "govor-app"
 version = "0.1.0"
 dependencies = [
@@ -1961,6 +1974,7 @@ dependencies = [
  "egui",
  "fluent-bundle",
  "fslock",
+ "govor-ai",
  "govor-asr",
  "govor-audio",
  "govor-core",
@@ -2017,6 +2031,7 @@ dependencies = [
  "anyhow",
  "clap",
  "directories",
+ "govor-ai",
  "govor-asr",
  "govor-audio",
  "govor-core",

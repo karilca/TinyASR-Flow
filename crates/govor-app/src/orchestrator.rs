@@ -77,6 +77,31 @@ pub struct Orchestrator {
     pending_retry_ids: std::collections::HashSet<String>,
     mic_test_capture: Option<AudioCapture>,
     pub mic_test_level: f32,
+    pub ai_models: Vec<String>,
+    pub ai_status: String,
+    ai_tx: Sender<AiUiEvent>,
+    ai_rx: Receiver<AiUiEvent>,
+}
+
+/// Async AI events returned to the UI thread without blocking.
+pub enum AiUiEvent {
+    Models {
+        models: Vec<String>,
+        status: String,
+    },
+    CleanupDone {
+        id: String,
+        pre: Box<govor_core::pipeline::PreAiResult>,
+        text: String,
+        app_id: Option<String>,
+        language: String,
+        duration_ms: u64,
+        audio_path: Option<PathBuf>,
+        fallback_note: Option<String>,
+    },
+    CommandDone {
+        text: Result<String, String>,
+    },
 }
 
 impl Orchestrator {
@@ -138,6 +163,7 @@ impl Orchestrator {
 
         let (dl_tx, dl_rx) = unbounded();
         let (manifest_tx, manifest_rx) = unbounded();
+        let (ai_tx, ai_rx) = unbounded();
 
         let this = Self {
             store,
@@ -178,6 +204,10 @@ impl Orchestrator {
             pending_retry_ids: std::collections::HashSet::new(),
             mic_test_capture: None,
             mic_test_level: 0.0,
+            ai_models: Vec::new(),
+            ai_status: "Not checked".to_string(),
+            ai_tx,
+            ai_rx,
         };
 
         this.refresh_manifest_async(false);
@@ -219,6 +249,90 @@ impl Orchestrator {
 
     pub fn is_testing_mic(&self) -> bool {
         self.mic_test_capture.is_some()
+    }
+
+    pub fn refresh_ai_models(&mut self) {
+        let cfg = govor_ai::AiConfig {
+            endpoint: self.config.ai_endpoint.clone(),
+            model: self.config.ai_model.clone(),
+            allow_remote: self.config.allow_remote_ai,
+        };
+        let tx = self.ai_tx.clone();
+        self.ai_status = "Checking…".to_string();
+        let _ = thread::Builder::new()
+            .name("govor-ai-models".to_string())
+            .spawn(move || {
+                let engine = match govor_ai::LocalOpenAiEngine::new(cfg) {
+                    Ok(e) => e,
+                    Err(e) => {
+                        let _ = tx.send(AiUiEvent::Models {
+                            models: Vec::new(),
+                            status: e.to_string(),
+                        });
+                        return;
+                    }
+                };
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    return;
+                };
+                match rt.block_on(govor_ai::TextEngine::list_models(&engine)) {
+                    Ok(models) => {
+                        let status = if models.is_empty() {
+                            "Connected (no models installed yet)".to_string()
+                        } else {
+                            format!("Connected ({} model(s))", models.len())
+                        };
+                        let _ = tx.send(AiUiEvent::Models { models, status });
+                    }
+                    Err(_) => {
+                        let _ = tx.send(AiUiEvent::Models {
+                            models: Vec::new(),
+                            status: govor_ai::setup_instructions().to_string(),
+                        });
+                    }
+                }
+            });
+    }
+
+    pub fn run_transform_on_selection(&mut self, instruction: String) {
+        let selected = govor_platform::read_selection_text();
+        let cfg = govor_ai::AiConfig {
+            endpoint: self.config.ai_endpoint.clone(),
+            model: self.config.ai_model.clone(),
+            allow_remote: self.config.allow_remote_ai,
+        };
+        let tx = self.ai_tx.clone();
+        self.status_banner = "Running transform…".to_string();
+        let _ = thread::Builder::new()
+            .name("govor-ai-cmd".to_string())
+            .spawn(move || {
+                let engine = match govor_ai::LocalOpenAiEngine::new(cfg) {
+                    Ok(e) => e,
+                    Err(e) => {
+                        let _ = tx.send(AiUiEvent::CommandDone {
+                            text: Err(e.to_string()),
+                        });
+                        return;
+                    }
+                };
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    return;
+                };
+                let res = rt
+                    .block_on(govor_ai::TextEngine::command(
+                        &engine,
+                        &instruction,
+                        selected.as_deref(),
+                    ))
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(AiUiEvent::CommandDone { text: res });
+            });
     }
 
     pub fn download_lid_model(&mut self) {
@@ -848,9 +962,9 @@ impl Orchestrator {
                         &snippets,
                         self.config.allow_press_enter_command,
                     );
-                    let pipeline = finish_post_ai_pipeline(&pre, &pre.protected_text, None);
-                    self.last_press_enter = pipeline.press_enter_after;
                     if self.pending_retry_ids.remove(&res.id) {
+                        let pipeline = finish_post_ai_pipeline(&pre, &pre.protected_text, None);
+                        self.last_press_enter = pipeline.press_enter_after;
                         let _ = self
                             .store
                             .update_history_text(&res.id, &pipeline.final_text);
@@ -861,6 +975,7 @@ impl Orchestrator {
                         self.live_preview_text.clear();
                         continue;
                     }
+
                     let duration_ms = self
                         .active_started_at
                         .take()
@@ -871,6 +986,110 @@ impl Orchestrator {
                         self.config.last_confident_language = res.language.clone();
                         self.save_config();
                     }
+
+                    // Route Command Mode through local AI when triggered via Command shortcut.
+                    let in_command_mode = matches!(
+                        self.state_machine.state(),
+                        AppState::Processing {
+                            mode: RecordingMode::Command
+                        }
+                    );
+                    if in_command_mode && self.config.ai_enabled && !pre.raw_text.trim().is_empty()
+                    {
+                        if let Some(ref p) = audio_path
+                            && !self.config.keep_audio_on_success
+                        {
+                            let _ = std::fs::remove_file(p);
+                        }
+                        self.run_transform_on_selection(pre.raw_text);
+                        self.live_preview_text.clear();
+                        continue;
+                    }
+
+                    // Route Medium / High cleanup through optional local AI (always falling back to Light).
+                    let use_ai = self.config.ai_enabled
+                        && !self.config.ai_model.trim().is_empty()
+                        && matches!(
+                            self.config.cleanup_level,
+                            govor_core::config::CleanupLevel::Medium
+                                | govor_core::config::CleanupLevel::High
+                        )
+                        && !pre.protected_text.trim().is_empty();
+                    if use_ai {
+                        let mode = match self.config.cleanup_level {
+                            govor_core::config::CleanupLevel::High => govor_ai::CleanupMode::High,
+                            _ => govor_ai::CleanupMode::Medium,
+                        };
+                        let style = self.config.style_for_app(self.active_app_id.as_deref());
+                        let cfg = govor_ai::AiConfig {
+                            endpoint: self.config.ai_endpoint.clone(),
+                            model: self.config.ai_model.clone(),
+                            allow_remote: self.config.allow_remote_ai,
+                        };
+                        let placeholders: Vec<String> = pre.snippets.keys().cloned().collect();
+                        let dict_terms: Vec<String> =
+                            core_dict.into_iter().map(|d| d.write_as).collect();
+                        let fallback_text = pre.protected_text.clone();
+                        let lang_clone = res.language.clone();
+                        let app_id = self.active_app_id.take();
+                        let id = res.id;
+                        let tx = self.ai_tx.clone();
+                        self.status_banner = "Cleaning with local AI…".to_string();
+                        self.live_preview_text.clear();
+                        let _ = thread::Builder::new()
+                            .name("govor-ai-clean".to_string())
+                            .spawn(move || {
+                                let (text, fallback_note) =
+                                    match govor_ai::LocalOpenAiEngine::new(cfg) {
+                                        Ok(engine) => {
+                                            match tokio::runtime::Builder::new_current_thread()
+                                                .enable_all()
+                                                .build()
+                                            {
+                                                Ok(rt) => match rt.block_on(
+                                                    govor_ai::TextEngine::cleanup(
+                                                        &engine,
+                                                        &fallback_text,
+                                                        &lang_clone,
+                                                        mode,
+                                                        style,
+                                                        &placeholders,
+                                                        &dict_terms,
+                                                    ),
+                                                ) {
+                                                    Ok(cleaned) => (cleaned, None),
+                                                    Err(e) => (
+                                                        fallback_text,
+                                                        Some(format!("AI fallback to Light: {e}")),
+                                                    ),
+                                                },
+                                                Err(e) => (
+                                                    fallback_text,
+                                                    Some(format!("AI runtime error: {e}")),
+                                                ),
+                                            }
+                                        }
+                                        Err(e) => (
+                                            fallback_text,
+                                            Some(format!("AI blocked/invalid: {e}")),
+                                        ),
+                                    };
+                                let _ = tx.send(AiUiEvent::CleanupDone {
+                                    id,
+                                    pre: Box::new(pre),
+                                    text,
+                                    app_id,
+                                    language: lang_clone,
+                                    duration_ms,
+                                    audio_path,
+                                    fallback_note,
+                                });
+                            });
+                        continue;
+                    }
+
+                    let pipeline = finish_post_ai_pipeline(&pre, &pre.protected_text, None);
+                    self.last_press_enter = pipeline.press_enter_after;
 
                     // Persist before attempting paste so no dictation is ever lost.
                     if !pipeline.final_text.trim().is_empty() {
@@ -917,6 +1136,70 @@ impl Orchestrator {
                 AsrEvent::ModelsUnloadedIdle => {
                     self.status_banner = "Models unloaded (idle)".to_string();
                 }
+            }
+        }
+
+        // Drain async AI results
+        let ai_events: Vec<AiUiEvent> = self.ai_rx.try_iter().collect();
+        for ev in ai_events {
+            match ev {
+                AiUiEvent::Models { models, status } => {
+                    self.ai_models = models;
+                    self.ai_status = status;
+                }
+                AiUiEvent::CleanupDone {
+                    id,
+                    pre,
+                    text,
+                    app_id,
+                    language,
+                    duration_ms,
+                    audio_path,
+                    fallback_note,
+                } => {
+                    if let Some(note) = fallback_note {
+                        warn!(%note, "AI cleanup fell back to Light result");
+                        self.status_banner = note;
+                    }
+                    let pipeline = finish_post_ai_pipeline(&pre, &text, None);
+                    self.last_press_enter = pipeline.press_enter_after;
+                    if !pipeline.final_text.trim().is_empty() {
+                        let saved_audio = if self.config.keep_audio_on_success {
+                            audio_path.as_ref().map(|p| p.to_string_lossy().to_string())
+                        } else {
+                            if let Some(ref p) = audio_path {
+                                let _ = std::fs::remove_file(p);
+                            }
+                            None
+                        };
+                        let _ = self.store.insert_history(&HistoryEntry {
+                            id,
+                            created_at: Utc::now(),
+                            app_id,
+                            language,
+                            duration_ms,
+                            raw_text: pipeline.raw_text,
+                            final_text: pipeline.final_text.clone(),
+                            audio_path: saved_audio,
+                            status: "ok".to_string(),
+                        });
+                        self.last_dictation = pipeline.final_text;
+                        self.trigger_input(InputEvent::AsrCompleted { has_text: true });
+                    } else {
+                        self.trigger_input(InputEvent::AsrCompleted { has_text: false });
+                    }
+                }
+                AiUiEvent::CommandDone { text } => match text {
+                    Ok(output) => {
+                        self.last_dictation = output;
+                        self.trigger_input(InputEvent::AsrCompleted { has_text: true });
+                    }
+                    Err(err) => {
+                        self.trigger_input(InputEvent::ErrorOccurred {
+                            message: format!("Command Mode failed: {err}"),
+                        });
+                    }
+                },
             }
         }
 

@@ -13,6 +13,8 @@ pub struct SettingsUiState {
     pub lang_filter: String,
     pub cached_mics: Vec<govor_audio::AudioDevice>,
     pub mics_loaded: bool,
+    pub new_transform_name: String,
+    pub new_transform_instruction: String,
 }
 
 pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SettingsUiState, i18n: &I18n) {
@@ -387,7 +389,151 @@ pub fn render(ui: &mut Ui, orch: &mut Orchestrator, st: &mut SettingsUiState, i1
         }
     });
 
-    // 6. Privacy & Delete All Data
+    // 6. Local AI, App Styles & Transforms
+    ui.group(|ui| {
+        ui.label(RichText::new(i18n.t("settings-ai")).strong());
+        if ui
+            .checkbox(&mut orch.config.ai_enabled, i18n.t("settings-ai-enable"))
+            .changed()
+        {
+            orch.save_config();
+        }
+        ui.horizontal(|ui| {
+            ui.label(i18n.t("settings-ai-endpoint"));
+            if ui
+                .add(TextEdit::singleline(&mut orch.config.ai_endpoint).desired_width(260.0))
+                .changed()
+            {
+                orch.save_config();
+            }
+            if ui.button("Check Ollama / Refresh").clicked() {
+                orch.refresh_ai_models();
+            }
+        });
+        if !govor_ai::is_loopback_endpoint(&orch.config.ai_endpoint) {
+            ui.colored_label(
+                Color32::from_rgb(245, 158, 11),
+                "Non-localhost endpoint detected.",
+            );
+        }
+        if ui
+            .checkbox(
+                &mut orch.config.allow_remote_ai,
+                i18n.t("settings-ai-remote"),
+            )
+            .changed()
+        {
+            orch.save_config();
+        }
+        ui.horizontal(|ui| {
+            ui.label(i18n.t("settings-ai-model"));
+            if orch.ai_models.is_empty() {
+                if ui
+                    .add(
+                        TextEdit::singleline(&mut orch.config.ai_model)
+                            .hint_text("e.g. gemma3:4b")
+                            .desired_width(180.0),
+                    )
+                    .changed()
+                {
+                    orch.save_config();
+                }
+            } else {
+                egui::ComboBox::from_id_salt("ai_model_combo")
+                    .selected_text(if orch.config.ai_model.is_empty() {
+                        "Select model".to_string()
+                    } else {
+                        orch.config.ai_model.clone()
+                    })
+                    .show_ui(ui, |ui| {
+                        for m in &orch.ai_models {
+                            if ui
+                                .selectable_value(&mut orch.config.ai_model, m.clone(), m)
+                                .clicked()
+                            {
+                                orch.save_config();
+                            }
+                        }
+                    });
+            }
+        });
+        ui.label(RichText::new(&orch.ai_status).small().weak());
+
+        ui.separator();
+        ui.label(RichText::new("App Styles").strong());
+        #[cfg(target_os = "linux")]
+        if govor_platform::linux::is_wayland()
+            && govor_platform::linux::desktop_name()
+                .to_ascii_lowercase()
+                .contains("gnome")
+        {
+            ui.colored_label(
+                Color32::from_rgb(245, 158, 11),
+                i18n.t("settings-gnome-style-note"),
+            );
+        }
+        let mut style_changed = false;
+        for rule in &mut orch.config.style_rules {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&rule.group_name).strong());
+                for (st_val, lbl) in [
+                    (govor_core::config::AppStyle::Plain, "Plain"),
+                    (govor_core::config::AppStyle::Formal, "Formal"),
+                    (govor_core::config::AppStyle::Casual, "Casual"),
+                    (govor_core::config::AppStyle::VeryCasual, "Very casual"),
+                ] {
+                    if ui.selectable_value(&mut rule.style, st_val, lbl).changed() {
+                        style_changed = true;
+                    }
+                }
+            });
+        }
+        if style_changed {
+            orch.save_config();
+        }
+
+        ui.separator();
+        ui.label(RichText::new("Transforms").strong());
+        for t in orch.store.list_transforms().unwrap_or_default() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&t.name).strong());
+                if ui.button("Run on selection").clicked() {
+                    orch.run_transform_on_selection(t.instruction.clone());
+                }
+                if !t.built_in && ui.button(i18n.t("action-delete")).clicked() {
+                    let _ = orch.store.delete_transform(&t.id);
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.add(
+                TextEdit::singleline(&mut st.new_transform_name)
+                    .hint_text("Name")
+                    .desired_width(130.0),
+            );
+            ui.add(
+                TextEdit::singleline(&mut st.new_transform_instruction)
+                    .hint_text("Instruction for selected text…")
+                    .desired_width(240.0),
+            );
+            if ui.button(i18n.t("action-save")).clicked()
+                && !st.new_transform_name.trim().is_empty()
+                && !st.new_transform_instruction.trim().is_empty()
+            {
+                let _ = orch.store.upsert_transform(&govor_store::TransformEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    name: st.new_transform_name.trim().to_string(),
+                    instruction: st.new_transform_instruction.trim().to_string(),
+                    shortcut: None,
+                    built_in: false,
+                });
+                st.new_transform_name.clear();
+                st.new_transform_instruction.clear();
+            }
+        });
+    });
+
+    // 7. Privacy & Delete All Data
     ui.group(|ui| {
         ui.label(RichText::new(i18n.t("settings-privacy")).strong());
         ui.horizontal(|ui| {

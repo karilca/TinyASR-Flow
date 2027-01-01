@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 govor-core = { path = "../govor-core" }
+govor-ai = { path = "../govor-ai" }
 govor-asr = { path = "../govor-asr" }
 govor-audio = { path = "../govor-audio" }
 govor-platform = { path = "../govor-platform" }

@@ -39,6 +39,15 @@ enum Commands {
     Cancel,
     /// Query status of the running app.
     Status,
+    /// Compare local Ollama models on 20 Croatian + 20 English dictation cleanup samples.
+    BenchAi {
+        #[arg(long, default_value = "http://127.0.0.1:11434/v1")]
+        endpoint: String,
+        #[arg(long, default_value = "gemma3:4b,qwen3:4b")]
+        models: String,
+        #[arg(long, default_value_t = false)]
+        allow_remote: bool,
+    },
 }
 
 fn send_ipc(cmd: IpcCommand) -> Result<()> {
@@ -195,5 +204,34 @@ fn main() -> Result<()> {
         Commands::Stop => send_ipc(IpcCommand::Stop),
         Commands::Cancel => send_ipc(IpcCommand::Cancel),
         Commands::Status => send_ipc(IpcCommand::Status),
+        Commands::BenchAi {
+            endpoint,
+            models,
+            allow_remote,
+        } => {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?;
+            rt.block_on(async {
+                for m in models.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    println!("Benchmarking {m} against {endpoint} (40 samples: 20 HR + 20 EN)...");
+                    match govor_ai::benchmark::run_benchmark_for_model(&endpoint, m, allow_remote)
+                        .await
+                    {
+                        Ok(r) => println!(
+                            "  {}: passed={}/{} failed={} avg={:.0}ms p95={}ms",
+                            r.model,
+                            r.passed_validation,
+                            r.total,
+                            r.failed_validation,
+                            r.avg_latency_ms,
+                            r.p95_latency_ms
+                        ),
+                        Err(e) => println!("  {m}: ERROR ({e})"),
+                    }
+                }
+                Ok(())
+            })
+        }
     }
 }
