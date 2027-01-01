@@ -1,0 +1,63 @@
+# Testing & Manual Verification Log
+
+**Environment:** Zorin OS 18.2 (Ubuntu 24.04 noble, kernel `7.0.0-56-generic` x86_64)
+**Desktop / Display:** KDE Plasma `5.27.12` on **X11** (`DISPLAY=:0`)
+**Audio:** PipeWire `1.0.5` (`pipewire-pulse` socket `/run/user/1000/pulse/native`)
+**Toolchain:** `rustc 1.96.0` / `cargo 1.96.0`
+**Hardware:** AMD Ryzen 5 5500U (6C/12T, AVX2), 17 GiB RAM
+**Date started:** 2027-01-01
+
+> **Platform scope:** Only **Linux KDE Plasma 5.27 / X11** is tested by hand on this machine.
+> **Windows 10/11** and **Linux Wayland (KDE/Hyprland/Sway/GNOME)** backends are marked *"compiles in CI, not tested by hand"* until verified on those systems.
+> **Real speech WAVs:** User indicated WAV files will be supplied later. No expected transcripts have been invented; run `govor-cli transcribe <file.wav> --lang hr|en` once real recordings are available.
+
+---
+
+## Phase 0 — Risk-Validation Spikes
+- Date: pending
+- [ ] `spike_tinyasr`: download `silero-vad`, `tinypar`, `hr`, `en` via `resolve()`; load models; chunked `Transcription` + 250 ms tail; RSS & post-release latency; `catch_unwind` recovery
+- [ ] `spike_hotkeys`: `x11rb` XInput2 raw key/mouse press+release, auto-repeat filter, `Alt_L` vs `AltGr`, `GlobalShortcuts` portal probe
+- [ ] `spike_paste`: `x11rb` clipboard owner + `XTEST` + terminal `WM_CLASS` detection + Croatian UTF-8 self-test
+- [ ] `spike_overlay`: `x11rb` `override_redirect` + `tiny-skia` + `fontdue` pill, verify `_NET_ACTIVE_WINDOW` unchanged
+- [ ] `spike_audio`: `pulseaudio 0.3.2` connect to `pipewire-pulse`, source list, capture latency `< 150 ms`, `rubato` 16 kHz mono, crash-safe WAV
+
+## Phase 1 — End-to-End Dictation & CI
+- [ ] `govor-cli doctor` prints OS, desktop, portals, mic, models, hotkey & paste method
+- [ ] `govor-cli transcribe` runs cleanly on real audio (pending user WAVs)
+- [ ] End-to-end hold key → speak → release → paste into browser, office app, code editor (manual user test pending WAV/mic run)
+- [ ] Single instance lock + `govor-cli toggle|start|stop|cancel`
+- [ ] CI workflow `.github/workflows/ci.yml` configured for `ubuntu-latest` & `windows-latest`
+
+## Phase 2 — Reliable
+- [ ] Floating pill bar states, drag, hitboxes, no focus steal
+- [ ] Hands-free double-tap, `Esc` cancel + Undo, Paste Last, 20-min limit / 19-min warning
+- [ ] Start/stop chimes (start sound only after first real audio arrives)
+- [ ] History grouping, search, copy/re-paste/retry/delete, retention policy, orphaned WAV crash recovery
+
+## Phase 3 — Languages, Auto-Detection, Settings & i18n
+- [ ] Full `resolve()` model manager UI, base-language grouping, variants, shared file state
+- [ ] `tinylid` thresholds & fallback state machine unit tests
+- [ ] Optional live preview (`Session`) with real monotonic clock & `low_cpu` fallback
+- [ ] First-run wizard, full Settings, EN/HR Fluent translations, 10-min idle unload
+
+## Phase 4 — Text Features
+- [ ] Dictionary (exact + multi-form Croatian), top 64 `set_context_phrases`, CSV import/export
+- [ ] Snippets (up to 4,000 chars, placeholder protection across AI)
+- [ ] Spoken commands (`en.toml`, `hr.toml`), pause gating (`"točka dnevnog reda"` literal vs pause command)
+- [ ] Light cleanup preserves `"ovaj"` / `"znači"`, removes fillers/repeats
+- [ ] Cursor spacing/capitalization & password-field exclusion
+
+## Phase 5 — AI Features
+- [ ] Local OpenAI-compatible engine (`127.0.0.1:11434/v1`), loopback-only guard
+- [ ] Prompt-injection immunity tests, snippet preservation, number/dictionary validation, 4 s / 30 s timeouts
+- [ ] Medium & High cleanup, per-app Styles (code/terminal/AI chat plain text, GNOME notice)
+- [ ] Command Mode & Transforms (built-in Polish, Turn into an AI prompt, custom)
+- [ ] Live Ollama Gemma vs Qwen benchmark: **not executed on this machine** (Ollama not installed); run `govor-cli bench-ai` once Ollama is available
+
+## Phase 6 — Finish
+- [ ] Scratchpad (tabbed notes, autosave, dictation)
+- [ ] Insights (words, WPM, streak, time saved, top apps)
+- [ ] Autostart & optional update checker
+- [ ] Visual polish (custom theme tokens, light/dark sync, Inter font, Croatian glyphs)
+- [ ] Linux `.deb` built and inspected via `dpkg-deb`; AppImage & Windows installer scripts/workflows verified
+- [ ] `README.md` (with Windows SmartScreen notice) and `THIRD_PARTY_LICENSES.md`
