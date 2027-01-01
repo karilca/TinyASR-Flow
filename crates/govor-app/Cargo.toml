@@ -1,0 +1,31 @@
+[package]
+name = "govor-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "govor"
+path = "src/main.rs"
+
+[dependencies]
+govor-core = { path = "../govor-core" }
+govor-asr = { path = "../govor-asr" }
+govor-audio = { path = "../govor-audio" }
+govor-platform = { path = "../govor-platform" }
+govor-store = { path = "../govor-store" }
+anyhow = { workspace = true }
+chrono = { workspace = true }
+crossbeam-channel = { workspace = true }
+directories = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true }
+fslock = { workspace = true }
+interprocess = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+uuid = { workspace = true }

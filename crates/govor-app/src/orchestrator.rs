@@ -1,0 +1,829 @@
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use govor_asr::{AsrCommand, AsrEvent, AsrHandle, DownloadProgress, ModelManager, ModelStatus};
+use govor_audio::{AudioCapture, CrashSafeWavWriter};
+use govor_core::config::AppConfig;
+use govor_core::ipc::{IpcCommand, IpcResponse};
+use govor_core::models_manifest::{ManifestEntry, normalize_lang_code};
+use govor_core::pipeline::run_basic_pipeline;
+use govor_core::state::{AppState, Effect, InputEvent, RecordingMode, StateMachine};
+use govor_platform::{HotkeyEvent, HotkeyListener, OverlayAction, OverlayTheme, OverlayView};
+use govor_store::{HistoryEntry, Store};
+use tracing::{info, warn};
+
+/// Download status surfaced in the UI without blocking.
+#[derive(Debug, Clone)]
+pub enum DownloadUiEvent {
+    Progress(DownloadProgress),
+    LanguageReady { lang: String },
+    Failed { lang: String, error: String },
+}
+
+/// Snapshot consumed by `eframe` on each repaint.
+pub struct Orchestrator {
+    pub store: Store,
+    pub config: AppConfig,
+    pub state_machine: StateMachine,
+    pub manifest: Vec<ManifestEntry>,
+    pub model_manager: ModelManager,
+    pub asr: AsrHandle,
+    _asr_join: JoinHandle<()>,
+    #[cfg(target_os = "linux")]
+    hotkeys: Option<govor_platform::linux::x11_hotkeys::X11HotkeyListener>,
+    #[cfg(target_os = "windows")]
+    hotkeys: Option<govor_platform::windows::hooks::WindowsHotkeyListener>,
+    #[cfg(target_os = "linux")]
+    overlay: Option<govor_platform::linux::x11_overlay::X11OverlayHandle>,
+    #[cfg(target_os = "windows")]
+    overlay: Option<govor_platform::windows::overlay::WindowsOverlayHandle>,
+    #[cfg(target_os = "linux")]
+    tray: Option<govor_platform::linux::tray::LinuxTrayHandle>,
+    #[cfg(target_os = "windows")]
+    tray: Option<govor_platform::windows::tray::WindowsTrayHandle>,
+    ipc_rx: Receiver<(IpcCommand, Sender<IpcResponse>)>,
+    dl_tx: Sender<DownloadUiEvent>,
+    dl_rx: Receiver<DownloadUiEvent>,
+    manifest_tx: Sender<Vec<ManifestEntry>>,
+    manifest_rx: Receiver<Vec<ManifestEntry>>,
+    capture: Option<AudioCapture>,
+    wav_writer: Option<CrashSafeWavWriter>,
+    active_job_id: Option<String>,
+    active_audio_path: Option<PathBuf>,
+    active_app_id: Option<String>,
+    active_started_at: Option<Instant>,
+    tail_deadline: Option<Instant>,
+    levels: VecDeque<f32>,
+    pub last_dictation: String,
+    pub last_error: Option<String>,
+    pub status_banner: String,
+    pub download_progress: Option<DownloadProgress>,
+    pub downloading_lang: Option<String>,
+    pub live_preview_text: String,
+    pub quit_requested: bool,
+    pub show_window_requested: bool,
+    pub undo_deadline: Option<Instant>,
+    pub warning_text: Option<String>,
+}
+
+impl Orchestrator {
+    pub fn new(
+        store: Store,
+        config: AppConfig,
+        ipc_rx: Receiver<(IpcCommand, Sender<IpcResponse>)>,
+    ) -> anyhow::Result<Self> {
+        let model_manager = ModelManager::default_location()?;
+        let manifest = model_manager.load_cached_manifest().unwrap_or_default();
+        let (asr, asr_join) = AsrHandle::spawn();
+        asr.send(AsrCommand::SetIdleUnload {
+            minutes: config.idle_unload_minutes,
+        });
+
+        #[cfg(target_os = "linux")]
+        let hotkeys = if !govor_platform::linux::is_wayland() {
+            govor_platform::linux::x11_hotkeys::X11HotkeyListener::start(
+                config.push_to_talk.clone(),
+                config.hands_free.clone(),
+                config.double_tap_hands_free,
+                config.command_mode.clone(),
+                config.paste_last.clone(),
+                config.switch_language.clone(),
+            )
+            .ok()
+        } else {
+            None
+        };
+        #[cfg(target_os = "windows")]
+        let hotkeys = govor_platform::windows::hooks::WindowsHotkeyListener::start(
+            config.push_to_talk.clone(),
+        )
+        .ok();
+
+        #[cfg(target_os = "linux")]
+        let overlay =
+            if !govor_platform::linux::is_wayland() || std::env::var_os("DISPLAY").is_some() {
+                Some(govor_platform::linux::x11_overlay::X11OverlayHandle::spawn(
+                    config.overlay_x.zip(config.overlay_y),
+                ))
+            } else {
+                None
+            };
+        #[cfg(target_os = "windows")]
+        let overlay = Some(
+            govor_platform::windows::overlay::WindowsOverlayHandle::spawn(
+                config.overlay_x.zip(config.overlay_y),
+            ),
+        );
+
+        #[cfg(target_os = "linux")]
+        let tray = govor_platform::linux::tray::LinuxTrayHandle::spawn(
+            config.active_language.clone(),
+            config.selected_languages.clone(),
+        );
+        #[cfg(target_os = "windows")]
+        let tray = govor_platform::windows::tray::WindowsTrayHandle::spawn();
+
+        let (dl_tx, dl_rx) = unbounded();
+        let (manifest_tx, manifest_rx) = unbounded();
+
+        let this = Self {
+            store,
+            config,
+            state_machine: StateMachine::new(),
+            manifest,
+            model_manager,
+            asr,
+            _asr_join: asr_join,
+            hotkeys,
+            overlay,
+            tray,
+            ipc_rx,
+            dl_tx,
+            dl_rx,
+            manifest_tx,
+            manifest_rx,
+            capture: None,
+            wav_writer: None,
+            active_job_id: None,
+            active_audio_path: None,
+            active_app_id: None,
+            active_started_at: None,
+            tail_deadline: None,
+            levels: VecDeque::with_capacity(24),
+            last_dictation: String::new(),
+            last_error: None,
+            status_banner: "Ready".to_string(),
+            download_progress: None,
+            downloading_lang: None,
+            live_preview_text: String::new(),
+            quit_requested: false,
+            show_window_requested: false,
+            undo_deadline: None,
+            warning_text: None,
+        };
+
+        this.refresh_manifest_async(false);
+        this.sync_overlay();
+        Ok(this)
+    }
+
+    pub fn refresh_manifest_async(&self, force: bool) {
+        let mgr = self.model_manager.clone();
+        let tx = self.manifest_tx.clone();
+        let _ = thread::Builder::new()
+            .name("govor-manifest".to_string())
+            .spawn(move || {
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    return;
+                };
+                if let Ok(entries) = rt.block_on(mgr.fetch_manifest(force)) {
+                    let _ = tx.send(entries);
+                }
+            });
+    }
+
+    pub fn download_language(&mut self, lang: String) {
+        if self.downloading_lang.is_some() {
+            return;
+        }
+        let mgr = self.model_manager.clone();
+        let entries = self.manifest.clone();
+        let tx = self.dl_tx.clone();
+        self.downloading_lang = Some(lang.clone());
+        self.status_banner = format!("Downloading {} model…", lang.to_ascii_uppercase());
+
+        let _ = thread::Builder::new()
+            .name("govor-model-dl".to_string())
+            .spawn(move || {
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    let _ = tx.send(DownloadUiEvent::Failed {
+                        lang,
+                        error: "failed to create download runtime".to_string(),
+                    });
+                    return;
+                };
+                let result = rt.block_on(async {
+                    let list = if entries.is_empty() {
+                        mgr.fetch_manifest(true).await?
+                    } else {
+                        entries
+                    };
+                    let cb_tx = tx.clone();
+                    mgr.ensure_language_ready(&list, &lang, &move |p| {
+                        let _ = cb_tx.send(DownloadUiEvent::Progress(p));
+                    })
+                    .await
+                });
+                match result {
+                    Ok(_) => {
+                        let _ = tx.send(DownloadUiEvent::LanguageReady { lang });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(DownloadUiEvent::Failed {
+                            lang,
+                            error: e.to_string(),
+                        });
+                    }
+                }
+            });
+    }
+
+    pub fn is_language_ready(&self, lang: &str) -> bool {
+        let resolved = self.model_manager.resolve_entries(&self.manifest);
+        let Some(entry) = resolved.get(&normalize_lang_code(lang)) else {
+            return false;
+        };
+        let Some(vad) = resolved.get("silero-vad") else {
+            return false;
+        };
+        matches!(
+            self.model_manager.status_for(entry),
+            ModelStatus::Ready(_) | ModelStatus::UpdateAvailable { .. }
+        ) && matches!(
+            self.model_manager.status_for(vad),
+            ModelStatus::Ready(_) | ModelStatus::UpdateAvailable { .. }
+        )
+    }
+
+    pub fn save_config(&self) {
+        let _ = self.store.save_config(&self.config);
+        if let Some(ref hk) = self.hotkeys {
+            hk.update_bindings(
+                self.config.push_to_talk.clone(),
+                self.config.hands_free.clone(),
+                self.config.double_tap_hands_free,
+                self.config.command_mode.clone(),
+                self.config.paste_last.clone(),
+                self.config.switch_language.clone(),
+            );
+        }
+        self.asr.send(AsrCommand::SetIdleUnload {
+            minutes: self.config.idle_unload_minutes,
+        });
+    }
+
+    pub fn cycle_language(&mut self) {
+        if self.config.selected_languages.len() <= 1 {
+            return;
+        }
+        let cur = self.config.active_language.clone();
+        let idx = self
+            .config
+            .selected_languages
+            .iter()
+            .position(|l| l.eq_ignore_ascii_case(&cur))
+            .unwrap_or(0);
+        let next = self.config.selected_languages[(idx + 1) % self.config.selected_languages.len()]
+            .clone();
+        self.config.active_language = next;
+        self.save_config();
+        self.status_banner = format!(
+            "Language: {}",
+            self.config.active_language.to_ascii_uppercase()
+        );
+        self.sync_tray();
+        self.sync_overlay();
+    }
+
+    pub fn paste_last(&mut self) {
+        if self.last_dictation.is_empty() {
+            return;
+        }
+        if let Err(e) = govor_platform::inject_text(&self.last_dictation, false) {
+            self.last_error = Some(e.to_string());
+        }
+    }
+
+    pub fn trigger_input(&mut self, event: InputEvent) {
+        let effects = self.state_machine.handle(event);
+        for effect in effects {
+            self.apply_effect(effect);
+        }
+        self.sync_tray();
+        self.sync_overlay();
+    }
+
+    fn apply_effect(&mut self, effect: Effect) {
+        match effect {
+            Effect::ClearError => {
+                self.last_error = None;
+                self.warning_text = None;
+            }
+            Effect::StartAudioCapture => {
+                let lang = self.config.active_language.clone();
+                let Ok((asr_path, vad_path, para_path)) = self
+                    .model_manager
+                    .resolve_local_paths(&self.manifest, &lang)
+                else {
+                    let msg = format!(
+                        "Model for {} is not downloaded yet.",
+                        lang.to_ascii_uppercase()
+                    );
+                    let _ = self.state_machine.handle(InputEvent::ErrorOccurred {
+                        message: msg.clone(),
+                    });
+                    self.last_error = Some(msg);
+                    self.status_banner = "Download model first".to_string();
+                    return;
+                };
+
+                let job_id = uuid::Uuid::new_v4().to_string();
+                let wav_path = self.store.recordings_dir().join(format!("{job_id}.wav"));
+                let writer =
+                    CrashSafeWavWriter::create(&wav_path, govor_core::ASR_SAMPLE_RATE).ok();
+                let capture = match AudioCapture::start(self.config.microphone_id.clone()) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let _ = self.state_machine.handle(InputEvent::ErrorOccurred {
+                            message: msg.clone(),
+                        });
+                        self.last_error = Some(msg);
+                        return;
+                    }
+                };
+
+                let active_app = govor_platform::active_app();
+                self.active_app_id = active_app.available.then_some(active_app.app_id);
+                self.active_job_id = Some(job_id.clone());
+                self.active_audio_path = Some(wav_path);
+                self.active_started_at = Some(Instant::now());
+                self.levels.clear();
+                self.live_preview_text.clear();
+                self.capture = Some(capture);
+                self.wav_writer = writer;
+
+                let candidates = if self.config.auto_detect_language
+                    && self.config.selected_languages.len() > 1
+                {
+                    let resolved = self.model_manager.resolve_entries(&self.manifest);
+                    govor_core::models_manifest::lid_candidates(
+                        &self.config.selected_languages,
+                        &resolved,
+                    )
+                } else {
+                    Vec::new()
+                };
+
+                let dict_phrases: Vec<String> = self
+                    .store
+                    .list_dictionary()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .take(64)
+                    .map(|d| d.write_as)
+                    .collect();
+
+                let mut lang_paths = std::collections::HashMap::new();
+                for code in &self.config.selected_languages {
+                    if let Ok((p, _, _)) =
+                        self.model_manager.resolve_local_paths(&self.manifest, code)
+                    {
+                        lang_paths.insert(normalize_lang_code(code), p);
+                    }
+                }
+
+                self.asr.send(AsrCommand::Start {
+                    id: job_id,
+                    lang,
+                    asr_path,
+                    lang_paths,
+                    vad_path,
+                    para_path,
+                    context_phrases: dict_phrases,
+                    auto_detect_candidates: candidates,
+                    fallback_language: self.config.last_confident_language.clone(),
+                    live_preview: self.config.live_preview_enabled,
+                    live_preview_low_cpu: self.config.live_preview_low_cpu,
+                });
+                self.status_banner = "Recording…".to_string();
+            }
+            Effect::PlayStartChime => {
+                if self.config.play_sounds {
+                    govor_audio::play_chime(true);
+                }
+            }
+            Effect::PlayStopChime => {
+                if self.config.play_sounds {
+                    govor_audio::play_chime(false);
+                }
+            }
+            Effect::StartFinalTail { tail_ms } => {
+                self.tail_deadline = Some(Instant::now() + Duration::from_millis(tail_ms));
+                self.status_banner = "Finalizing…".to_string();
+            }
+            Effect::StopAudioCapture => {
+                self.tail_deadline = None;
+                if let Some(cap) = self.capture.take() {
+                    cap.stop();
+                }
+                if let Some(w) = self.wav_writer.take() {
+                    let _ = w.finish();
+                }
+            }
+            Effect::FinishAsr { .. } => {
+                self.asr.send(AsrCommand::Finish);
+                self.status_banner = "Transcribing…".to_string();
+            }
+            Effect::AbortActiveWork { offer_undo } => {
+                self.asr.send(AsrCommand::Cancel);
+                self.active_job_id = None;
+                self.active_audio_path = None;
+                self.live_preview_text.clear();
+                if offer_undo {
+                    self.undo_deadline = Some(Instant::now() + Duration::from_secs(4));
+                    self.status_banner = "Cancelled".to_string();
+                } else {
+                    self.status_banner = "Ready".to_string();
+                }
+            }
+            Effect::BeginInject => {
+                let text = self.last_dictation.clone();
+                match govor_platform::inject_text(&text, false) {
+                    Ok(()) => {
+                        self.status_banner = "Pasted".to_string();
+                    }
+                    Err(e) => {
+                        warn!(%e, "text injection failed; saved in history with copy fallback");
+                        self.last_error = Some(format!("Paste failed: {e}"));
+                        let _ = govor_platform::set_clipboard_text(&text);
+                    }
+                }
+                let _ = self.state_machine.handle(InputEvent::InjectCompleted);
+            }
+            Effect::WarnApproachingLimit => {
+                self.warning_text = Some("1 minute left (20 min limit)".to_string());
+                self.status_banner = "19 min elapsed — 1 min remaining".to_string();
+            }
+            Effect::ShowError { message } => {
+                self.last_error = Some(message.clone());
+                self.status_banner = message;
+            }
+            Effect::ReturnIdle => {
+                if self.undo_deadline.is_none() {
+                    self.status_banner = "Ready".to_string();
+                }
+            }
+        }
+    }
+
+    /// Non-blocking poll called on every UI tick to drain all channels.
+    pub fn tick(&mut self) {
+        // Manifest updates
+        while let Ok(entries) = self.manifest_rx.try_recv() {
+            self.manifest = entries;
+        }
+
+        // Model downloads
+        while let Ok(ev) = self.dl_rx.try_recv() {
+            match ev {
+                DownloadUiEvent::Progress(p) => {
+                    self.download_progress = Some(p);
+                }
+                DownloadUiEvent::LanguageReady { lang } => {
+                    self.download_progress = None;
+                    self.downloading_lang = None;
+                    self.status_banner = format!("{} model ready", lang.to_ascii_uppercase());
+                }
+                DownloadUiEvent::Failed { lang, error } => {
+                    self.download_progress = None;
+                    self.downloading_lang = None;
+                    self.last_error = Some(format!("Download failed ({lang}): {error}"));
+                }
+            }
+        }
+
+        // Global hotkeys
+        let hk_events: Vec<HotkeyEvent> = self
+            .hotkeys
+            .as_ref()
+            .map(|h| h.receiver().try_iter().collect())
+            .unwrap_or_default();
+        for ev in hk_events {
+            match ev {
+                HotkeyEvent::PushToTalkDown => {
+                    self.trigger_input(InputEvent::HotkeyPressed {
+                        mode: RecordingMode::PushToTalk,
+                    });
+                }
+                HotkeyEvent::PushToTalkUp => {
+                    self.trigger_input(InputEvent::HotkeyReleased {
+                        mode: RecordingMode::PushToTalk,
+                    });
+                }
+                HotkeyEvent::HandsFreeToggle => {
+                    self.trigger_input(InputEvent::ToggleHandsFree);
+                }
+                HotkeyEvent::CommandModeDown => {
+                    self.trigger_input(InputEvent::HotkeyPressed {
+                        mode: RecordingMode::Command,
+                    });
+                }
+                HotkeyEvent::CommandModeUp => {
+                    self.trigger_input(InputEvent::HotkeyReleased {
+                        mode: RecordingMode::Command,
+                    });
+                }
+                HotkeyEvent::PasteLast => self.paste_last(),
+                HotkeyEvent::SwitchLanguage => self.cycle_language(),
+                HotkeyEvent::Cancel => {
+                    if self.state_machine.is_active() {
+                        self.trigger_input(InputEvent::Cancel);
+                    }
+                }
+            }
+        }
+
+        // Tray commands
+        let tray_cmds: Vec<govor_platform::TrayCommand> = self
+            .tray
+            .as_ref()
+            .map(|t| t.receiver().try_iter().collect())
+            .unwrap_or_default();
+        for cmd in tray_cmds {
+            match cmd {
+                govor_platform::TrayCommand::ShowWindow => self.show_window_requested = true,
+                govor_platform::TrayCommand::ToggleDictation => {
+                    self.trigger_input(InputEvent::ToggleHandsFree);
+                }
+                govor_platform::TrayCommand::SwitchLanguage(lang) => {
+                    self.config.active_language = lang;
+                    self.save_config();
+                    self.sync_tray();
+                }
+                govor_platform::TrayCommand::Quit => self.quit_requested = true,
+            }
+        }
+
+        // Overlay click actions
+        #[cfg(target_os = "linux")]
+        let ovl_actions: Vec<OverlayAction> = self
+            .overlay
+            .as_ref()
+            .map(|o| o.action_receiver().try_iter().collect())
+            .unwrap_or_default();
+        #[cfg(target_os = "windows")]
+        let ovl_actions: Vec<OverlayAction> = Vec::new();
+        for act in ovl_actions {
+            match act {
+                OverlayAction::Stop => self.trigger_input(InputEvent::ToggleHandsFree),
+                OverlayAction::Cancel => self.trigger_input(InputEvent::Cancel),
+                OverlayAction::ToggleLanguage => self.cycle_language(),
+                OverlayAction::CopyLast => {
+                    let _ = govor_platform::set_clipboard_text(&self.last_dictation);
+                }
+                OverlayAction::Dismiss => {
+                    self.undo_deadline = None;
+                    self.trigger_input(InputEvent::DismissError);
+                }
+                OverlayAction::Undo => {
+                    self.undo_deadline = None;
+                    self.status_banner = "Ready".to_string();
+                }
+                _ => {}
+            }
+        }
+
+        // IPC commands from `govor-cli`
+        let ipc_items: Vec<(IpcCommand, Sender<IpcResponse>)> = self.ipc_rx.try_iter().collect();
+        for (cmd, reply_tx) in ipc_items {
+            let msg = match cmd {
+                IpcCommand::Toggle => {
+                    self.trigger_input(InputEvent::ToggleHandsFree);
+                    "toggled"
+                }
+                IpcCommand::Start => {
+                    self.trigger_input(InputEvent::ToggleHandsFree);
+                    "started"
+                }
+                IpcCommand::Stop => {
+                    if self.state_machine.is_active() {
+                        self.trigger_input(InputEvent::ToggleHandsFree);
+                    }
+                    "stopped"
+                }
+                IpcCommand::Cancel => {
+                    self.trigger_input(InputEvent::Cancel);
+                    "cancelled"
+                }
+                IpcCommand::Status => "ok",
+            };
+            let _ = reply_tx.send(IpcResponse {
+                ok: true,
+                state: format!("{:?}", self.state_machine.state()),
+                message: msg.to_string(),
+            });
+        }
+
+        // Audio chunks
+        let audio_items: Vec<Result<govor_audio::AudioChunk, String>> = self
+            .capture
+            .as_ref()
+            .map(|c| c.receiver().try_iter().collect())
+            .unwrap_or_default();
+        for item in audio_items {
+            match item {
+                Ok(chunk) => {
+                    if let Some(ref mut w) = self.wav_writer {
+                        let _ = w.append(&chunk.samples);
+                    }
+                    self.levels.push_back(chunk.rms);
+                    if self.levels.len() > 24 {
+                        self.levels.pop_front();
+                    }
+                    self.asr.send(AsrCommand::PushAudio {
+                        samples: chunk.samples,
+                    });
+                    self.trigger_input(InputEvent::AudioChunkReceived {
+                        duration_ms: chunk.duration_ms,
+                        is_speech: chunk.is_speech,
+                    });
+                }
+                Err(msg) => {
+                    self.trigger_input(InputEvent::ErrorOccurred { message: msg });
+                }
+            }
+        }
+
+        // Check post-release tail expiry
+        if let Some(deadline) = self.tail_deadline
+            && Instant::now() >= deadline
+        {
+            self.tail_deadline = None;
+            self.trigger_input(InputEvent::TailComplete);
+        }
+
+        // Expire undo banner
+        if let Some(deadline) = self.undo_deadline
+            && Instant::now() >= deadline
+        {
+            self.undo_deadline = None;
+            self.sync_overlay();
+        }
+
+        // ASR events
+        let asr_events: Vec<AsrEvent> = self.asr.receiver().try_iter().collect();
+        for ev in asr_events {
+            match ev {
+                AsrEvent::PartialPreview { text, .. } => {
+                    self.live_preview_text = text;
+                }
+                AsrEvent::PreviewDisabledSlow { reason } => {
+                    self.config.live_preview_enabled = false;
+                    self.save_config();
+                    self.status_banner = reason;
+                }
+                AsrEvent::LanguageSwitched { language, .. } => {
+                    info!(lang = %language, "tinylid switched active language");
+                    self.config.active_language = language;
+                    self.sync_overlay();
+                }
+                AsrEvent::Completed(res) => {
+                    let duration_ms = self
+                        .active_started_at
+                        .take()
+                        .map(|t| t.elapsed().as_millis() as u64)
+                        .unwrap_or(0);
+                    let pipeline = run_basic_pipeline(&res.words);
+                    let audio_path = self.active_audio_path.take();
+                    if res.language_confident {
+                        self.config.last_confident_language = res.language.clone();
+                        self.save_config();
+                    }
+
+                    // Persist before attempting paste so no dictation is ever lost.
+                    if !pipeline.final_text.trim().is_empty() {
+                        let keep_audio = self.config.keep_audio_on_success;
+                        let saved_audio = if keep_audio {
+                            audio_path.as_ref().map(|p| p.to_string_lossy().to_string())
+                        } else {
+                            if let Some(ref p) = audio_path {
+                                let _ = std::fs::remove_file(p);
+                            }
+                            None
+                        };
+                        let _ = self.store.insert_history(&HistoryEntry {
+                            id: res.id,
+                            created_at: Utc::now(),
+                            app_id: self.active_app_id.take(),
+                            language: res.language,
+                            duration_ms,
+                            raw_text: pipeline.raw_text,
+                            final_text: pipeline.final_text.clone(),
+                            audio_path: saved_audio,
+                            status: "ok".to_string(),
+                        });
+                        self.last_dictation = pipeline.final_text;
+                        self.trigger_input(InputEvent::AsrCompleted { has_text: true });
+                    } else {
+                        if let Some(ref p) = audio_path {
+                            let _ = std::fs::remove_file(p);
+                        }
+                        self.trigger_input(InputEvent::AsrCompleted { has_text: false });
+                    }
+                    self.live_preview_text.clear();
+                }
+                AsrEvent::Error {
+                    message,
+                    corrupt_path,
+                    ..
+                } => {
+                    if let Some(p) = corrupt_path {
+                        self.model_manager.delete_model_file(&p);
+                    }
+                    self.trigger_input(InputEvent::ErrorOccurred { message });
+                }
+                AsrEvent::ModelsUnloadedIdle => {
+                    self.status_banner = "Models unloaded (idle)".to_string();
+                }
+            }
+        }
+
+        let _ = Arc::new(());
+    }
+
+    fn sync_tray(&self) {
+        #[cfg(target_os = "linux")]
+        if let Some(ref tray) = self.tray {
+            tray.set_status(
+                self.state_machine.is_active(),
+                &self.config.active_language,
+                &self.config.selected_languages,
+            );
+        }
+    }
+
+    fn sync_overlay(&self) {
+        let Some(ref overlay) = self.overlay else {
+            return;
+        };
+        let theme = if govor_platform::system_prefers_dark() {
+            OverlayTheme::Dark
+        } else {
+            OverlayTheme::Light
+        };
+        let view = match self.state_machine.state() {
+            AppState::Idle => {
+                if self.undo_deadline.is_some() {
+                    OverlayView::UndoNotice {
+                        message: "Dictation cancelled".to_string(),
+                    }
+                } else if self.config.show_idle_bar {
+                    OverlayView::Idle {
+                        language: self.config.active_language.clone(),
+                    }
+                } else {
+                    OverlayView::Hidden
+                }
+            }
+            AppState::Recording {
+                mode, elapsed_ms, ..
+            } => OverlayView::Recording {
+                language: self.config.active_language.clone(),
+                levels: self.levels.iter().copied().collect(),
+                hands_free: *mode == RecordingMode::HandsFree,
+                elapsed_secs: elapsed_ms / 1000,
+                warning: self.warning_text.clone(),
+                preview: (!self.live_preview_text.is_empty())
+                    .then(|| self.live_preview_text.clone()),
+            },
+            AppState::Finalizing { .. }
+            | AppState::Processing { .. }
+            | AppState::Injecting { .. } => OverlayView::Processing {
+                language: self.config.active_language.clone(),
+                phase: 0.0,
+            },
+            AppState::Error { message } => OverlayView::Error {
+                message: message.clone(),
+                can_copy: !self.last_dictation.is_empty(),
+            },
+        };
+        overlay.update(view, theme);
+    }
+}
+
+impl Drop for Orchestrator {
+    fn drop(&mut self) {
+        if let Some(cap) = self.capture.take() {
+            cap.stop();
+        }
+        if let Some(w) = self.wav_writer.take() {
+            let _ = w.finish();
+        }
+        if let Some(ref ovl) = self.overlay {
+            ovl.shutdown();
+        }
+        self.asr.send(AsrCommand::Shutdown);
+    }
+}

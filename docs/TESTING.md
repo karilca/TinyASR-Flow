@@ -22,11 +22,12 @@
 - [x] `spike_audio`: Connected to `"PulseAudio (on PipeWire 1.0.5)"` via pure-Rust `pulseaudio 0.3.2`; default source `alsa_input.pci-0000_04_00.6.analog-stereo` (48 kHz, 2 ch). Setting `fragment_size: 1600` (25 ms) + `adjust_latency: true` dropped start-to-first-audio latency from **2102.2 ms → 145.1 ms** (captured 16,400 samples, 1.02 s, RMS `0.43369`, `hound_verified_len=16400`).
 
 ## Phase 1 — End-to-End Dictation & CI
-- [ ] `govor-cli doctor` prints OS, desktop, portals, mic, models, hotkey & paste method
-- [ ] `govor-cli transcribe` runs cleanly on real audio (pending user WAVs)
-- [ ] End-to-end hold key → speak → release → paste into browser, office app, code editor (manual user test pending WAV/mic run)
-- [ ] Single instance lock + `govor-cli toggle|start|stop|cancel`
-- [ ] CI workflow `.github/workflows/ci.yml` configured for `ubuntu-latest` & `windows-latest`
+- Date: 2027-01-01 (Zorin OS 18.2 / KDE Plasma 5.27.12 / X11)
+- [x] `govor-cli doctor` executed cleanly: TinyASR v10, Zorin OS 18.2 x86_64, KDE/X11, portals `GlobalShortcuts, RemoteDesktop`, XInput2 + XTEST + X11 CLIPBOARD + `override_redirect` pill, microphone `Family 17h/19h HD Audio Controller Analogni stereo (default)`.
+- [ ] `govor-cli transcribe` real-speech accuracy verification awaits user WAV files.
+- [ ] Interactive hold key → speak → release → paste into browser, office app, code editor awaits user microphone/WAV session.
+- [x] Single-instance lock (`fslock`) + local IPC (`interprocess`) for `govor-cli toggle|start|stop|cancel|status`.
+- [x] CI workflow `.github/workflows/ci.yml` configured for `ubuntu-latest` & `windows-latest` (Windows compiles in CI, not tested by hand on this Linux machine).
 
 ## Phase 2 — Reliable
 - [ ] Floating pill bar states, drag, hitboxes, no focus steal
