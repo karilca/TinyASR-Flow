@@ -55,7 +55,7 @@ rusqlite = { version = "0.43.0", features = ["bundled"] }
 rusqlite_migration = "2.9.0"
 
 # UI & 2D rendering
-eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "x11", "wayland", "accesskit"] }
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "x11", "wayland", "accesskit", "links"] }
 egui = "0.38.1"
 egui_extras = "0.38.1"
 egui-phosphor = { version = "0.15.0", default-features = false, features = ["regular"] }

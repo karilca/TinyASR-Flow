@@ -508,6 +508,7 @@ Govor itself is licensed under `Apache-2.0 OR MIT`.
 | `wayland-sys` | `0.31.11` | `MIT` |
 | `web-sys` | `0.3.109` | `MIT OR Apache-2.0` |
 | `web-time` | `1.1.0` | `MIT OR Apache-2.0` |
+| `webbrowser` | `1.2.9` | `MIT OR Apache-2.0` |
 | `weezl` | `0.1.12` | `MIT OR Apache-2.0` |
 | `wgpu` | `30.0.2` | `MIT OR Apache-2.0` |
 | `wgpu-core` | `30.0.2` | `MIT OR Apache-2.0` |

@@ -63,6 +63,7 @@ Environment: cloud container, dev build of the real `govor` under `Xvfb` with so
 - [x] Shortcut recording in Settings: a new shortcut is saved, a shortcut already in use is refused with a notice.
 - [x] History hover actions, menu and editing; a snippet, a dictionary word and a note typed by hand; the three first-run steps with the microphone check.
 - [x] "Delete all data" asks for confirmation, deletes everything and returns to the first run.
+- [x] "Check now" in Settings asked the real GitHub release feed and reported the latest version; with a local test feed it offered a newer version and "Download" opened the release page address; a failing feed shows an error.
 - [ ] Dictation with a real model, `scripts/e2e-x11.sh` and the file dialogs after the redesign: **not run** (the E2E script was adjusted for the new floating bar size).
 - [ ] The new window on a real Windows PC and on Wayland: **not run**.
 
