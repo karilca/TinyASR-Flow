@@ -1,252 +1,348 @@
+//! Everything dictated so far, grouped by day.
+
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
 
-use chrono::{Local, Utc};
-use egui::{Color32, RichText, TextEdit, Ui};
-use govor_core::config::AppConfig;
-use govor_store::Store;
+use chrono::Local;
+use egui::{Id, Ui, vec2};
+use govor_core::state::InputEvent;
+use govor_store::{DictionaryEntry, HistoryEntry};
 
-use crate::i18n::I18n;
-use crate::orchestrator::{OrchestratorHandle, UiCommand};
+use crate::orchestrator::UiCommand;
+use crate::ui::widgets::{self as w, Btn, Field, RowAlign, Tone, ph};
+use crate::ui::{Cx, dictate, format};
 
 #[derive(Default)]
 pub struct HistoryUiState {
-    pub search: String,
-    pub show_raw: HashSet<String>,
-    pub editing_id: Option<String>,
-    pub editing_text: String,
-    pub retry_lang: String,
-    pub suggested_dict_pair: Option<(String, String, String)>,
+    search: String,
+    show_raw: HashSet<String>,
+    editing: Option<(String, String)>,
+    focus_editor: bool,
+    /// `(heard, write as, language)` offered after a one-word correction.
+    suggestion: Option<(String, String, String)>,
 }
 
-fn day_label(dt: chrono::DateTime<Utc>, i18n: &I18n) -> String {
-    let local_date = dt.with_timezone(&Local).date_naive();
-    let today = Local::now().date_naive();
-    if local_date == today {
-        i18n.t("label-today")
-    } else if local_date == today - chrono::Duration::days(1) {
-        i18n.t("label-yesterday")
-    } else {
-        local_date.format("%Y-%m-%d").to_string()
-    }
-}
-
-pub fn render(
-    ui: &mut Ui,
-    store: &Arc<Mutex<Store>>,
-    config: &AppConfig,
-    handle: &OrchestratorHandle,
-    st: &mut HistoryUiState,
-    i18n: &I18n,
-) {
-    if st.retry_lang.is_empty() {
-        st.retry_lang = config.active_language.clone();
-    }
-
-    ui.horizontal(|ui| {
-        ui.label(i18n.t("label-search"));
-        ui.add(
-            TextEdit::singleline(&mut st.search)
-                .hint_text(i18n.t("label-search-hint"))
-                .desired_width(280.0),
-        );
-        if !st.search.is_empty() && ui.button(i18n.t("action-clear")).clicked() {
-            st.search.clear();
+pub fn render(ui: &mut Ui, cx: &mut Cx<'_>, st: &mut HistoryUiState) {
+    let items = cx.db().list_history(&st.search, 200).unwrap_or_default();
+    let searching = !st.search.trim().is_empty();
+    w::page_header(ui, cx.t("tab-history"), |ui| {
+        if !items.is_empty() || searching {
+            Field::new(&mut st.search, cx.t("history-search-hint"))
+                .icon(ph::MAGNIFYING_GLASS)
+                .width(290.0)
+                .show(ui, "history-search");
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(i18n.t("label-retry-lang"));
-            for lang in config.selected_languages.clone() {
-                ui.selectable_value(&mut st.retry_lang, lang.clone(), lang.to_ascii_uppercase());
-            }
-        });
     });
-
-    ui.add_space(6.0);
-    if let Some((heard, write_as, lang)) = st.suggested_dict_pair.clone() {
-        ui.group(|ui| {
-            ui.horizontal(|ui| {
-                ui.label(format!("{heard} → {write_as}?"));
-                if ui.button(i18n.t("action-add")).clicked() {
-                    let s = store.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = s.upsert_dictionary(&govor_store::DictionaryEntry {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        write_as,
-                        heard_as: vec![heard],
-                        language: lang,
-                        uses: 1,
-                    });
-                    st.suggested_dict_pair = None;
+    w::scroll_column(ui, "history", |ui| {
+        if items.is_empty() {
+            if searching {
+                w::muted(ui, cx.t("label-nothing-found"));
+            } else {
+                let keys = cx.config.push_to_talk.display().replace('+', " ");
+                let text = cx.i18n.t_args("history-empty-text", &[("keys", &keys)]);
+                if w::empty_state(
+                    ui,
+                    ph::CLOCK_COUNTER_CLOCKWISE,
+                    &cx.t("history-empty-title"),
+                    &text,
+                    &cx.t("action-start"),
+                ) {
+                    *cx.tab = crate::ui::ActiveTab::Dictate;
+                    cx.handle.trigger_input(InputEvent::ToggleHandsFree);
                 }
-                if ui.button(i18n.t("action-dismiss")).clicked() {
-                    st.suggested_dict_pair = None;
-                }
-            });
-        });
-    }
-
-    let items = store
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .list_history(&st.search, 200)
-        .unwrap_or_default();
-    if items.is_empty() {
-        ui.label(RichText::new(i18n.t("label-empty-history")).weak());
-        return;
-    }
-
-    let mut current_day = String::new();
-    for item in items {
-        let day = day_label(item.created_at, i18n);
-        if day != current_day {
-            current_day = day.clone();
-            ui.add_space(8.0);
-            ui.label(RichText::new(day).strong().size(15.0));
-            ui.separator();
+            }
+            return;
         }
+        suggestion(ui, cx, st);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut day = None;
+        let mut after_active = false;
+        for item in &items {
+            let date = item.created_at.with_timezone(&Local).date_naive();
+            let first = day != Some(date);
+            if first {
+                if day.is_some() {
+                    ui.add_space(16.0);
+                }
+                w::overline(ui, format::day(date, cx.i18n));
+                ui.add_space(8.0);
+                day = Some(date);
+            }
+            if st.editing.as_ref().is_some_and(|(id, _)| *id == item.id) {
+                editor(ui, cx, st, item);
+                after_active = true;
+            } else {
+                let id = Id::unique(("history-row", &item.id));
+                after_active = w::list_row(ui, id, first, after_active, |ui, active| {
+                    row(ui, cx, st, item, id, active)
+                });
+            }
+        }
+    });
+}
 
-        ui.group(|ui| {
-            ui.horizontal(|ui| {
-                let time_str = item
-                    .created_at
-                    .with_timezone(&Local)
-                    .format("%H:%M")
-                    .to_string();
-                ui.label(RichText::new(time_str).small().weak());
-                ui.label(
-                    RichText::new(item.language.to_ascii_uppercase())
-                        .small()
-                        .color(Color32::from_rgb(45, 190, 152)),
-                );
-                if let Some(ref app) = item.app_id {
-                    ui.label(RichText::new(app).small().weak());
-                }
-                if item.duration_ms > 0 {
-                    ui.label(
-                        RichText::new(format!("{:.1}s", item.duration_ms as f64 / 1000.0))
-                            .small()
-                            .weak(),
-                    );
-                }
-                if item.status == "recovered" {
-                    ui.label(
-                        RichText::new(i18n.t("status-recovered-badge"))
-                            .small()
-                            .color(Color32::from_rgb(245, 158, 11)),
-                    );
-                } else if item.status == "failed" {
-                    ui.label(
-                        RichText::new(i18n.t("status-failed-badge"))
-                            .small()
-                            .color(Color32::from_rgb(235, 92, 92)),
-                    );
-                }
+fn suggestion(ui: &mut Ui, cx: &Cx<'_>, st: &mut HistoryUiState) {
+    let Some((heard, write_as, language)) = st.suggestion.clone() else {
+        return;
+    };
+    let text = cx.i18n.t_args(
+        "history-suggest",
+        &[("write", &write_as), ("heard", &heard)],
+    );
+    w::notice(
+        ui,
+        "suggest",
+        Tone::Accent,
+        ph::BOOK_OPEN_TEXT,
+        "",
+        &text,
+        |ui| {
+            if Btn::new(cx.t("action-no")).small().quiet().clicked(ui) {
+                st.suggestion = None;
+            }
+            if Btn::new(cx.t("action-add-to-dictionary"))
+                .small()
+                .clicked(ui)
+            {
+                let _ = cx.db().upsert_dictionary(&DictionaryEntry {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    write_as,
+                    heard_as: vec![heard],
+                    language,
+                    uses: 1,
+                });
+                st.suggestion = None;
+            }
+        },
+    );
+    ui.add_space(14.0);
+}
+
+fn meta(cx: &Cx<'_>, item: &HistoryEntry) -> String {
+    let mut parts: Vec<String> = item
+        .app_id
+        .as_deref()
+        .map(format::app_name)
+        .into_iter()
+        .collect();
+    parts.push(format::language_in_text(&item.language, cx.i18n));
+    if item.duration_ms > 0 {
+        parts.push(format::duration(item.duration_ms));
+    }
+    parts.join(" · ")
+}
+
+/// Draws one entry; returns whether one of its menus is open.
+fn row(
+    ui: &mut Ui,
+    cx: &Cx<'_>,
+    st: &mut HistoryUiState,
+    item: &HistoryEntry,
+    id: Id,
+    active: bool,
+) -> bool {
+    let audio = item
+        .audio_path
+        .as_deref()
+        .filter(|p| std::path::Path::new(p).exists());
+    let raw = st.show_raw.contains(&item.id);
+    let text = if raw {
+        &item.raw_text
+    } else {
+        &item.final_text
+    };
+    let empty = text.trim().is_empty();
+    let mut open = false;
+    let retry = |lang: &str| {
+        if let Some(path) = audio {
+            cx.send(UiCommand::RetryHistory {
+                id: item.id.clone(),
+                audio_path: path.to_owned(),
+                lang: lang.to_owned(),
             });
-
-            let showing_raw = st.show_raw.contains(&item.id);
-            let is_editing = st.editing_id.as_deref() == Some(item.id.as_str());
-            if is_editing {
-                ui.add(
-                    TextEdit::multiline(&mut st.editing_text)
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY),
-                );
-                ui.horizontal(|ui| {
-                    if ui.button(i18n.t("action-save")).clicked() {
-                        if let Some((old_w, new_w)) = govor_core::pipeline::detect_edited_word_pair(
-                            &item.final_text,
-                            &st.editing_text,
-                        ) {
-                            st.suggested_dict_pair = Some((old_w, new_w, item.language.clone()));
+        }
+    };
+    let right = |ui: &mut Ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if empty && audio.is_some() {
+            if cx.config.selected_languages.len() > 1 {
+                let caret = w::icon_btn(ui, ph::CARET_DOWN, cx.t("label-other-language"));
+                open |= w::menu(&caret, |ui| {
+                    for lang in &cx.config.selected_languages {
+                        if w::menu_item(ui, "", &format::language_name(lang, cx.i18n), false) {
+                            retry(lang);
                         }
-                        let _ = store
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .update_history_text(&item.id, &st.editing_text);
-                        st.editing_id = None;
-                    }
-                    if ui.button(i18n.t("action-cancel")).clicked() {
-                        st.editing_id = None;
                     }
                 });
-            } else {
-                let display = if showing_raw {
-                    &item.raw_text
+            }
+            let lang = cx.config.active_language.to_uppercase();
+            if Btn::new(cx.i18n.t_args("action-retry-in", &[("lang", &lang)]))
+                .icon(ph::ARROW_CLOCKWISE)
+                .small()
+                .clicked(ui)
+            {
+                retry(&cx.config.active_language);
+            }
+        }
+        if !active {
+            return;
+        }
+        let more = w::icon_btn(ui, ph::DOTS_THREE, cx.t("action-more"));
+        open |= w::menu(&more, |ui| {
+            ui.set_min_width(220.0);
+            if !item.final_text.is_empty()
+                && w::menu_item(ui, ph::PENCIL_SIMPLE, &cx.t("action-edit"), false)
+            {
+                st.editing = Some((item.id.clone(), item.final_text.clone()));
+                st.focus_editor = true;
+            }
+            if !item.raw_text.is_empty() && item.raw_text != item.final_text {
+                let label = if raw {
+                    cx.t("action-show-final")
                 } else {
-                    &item.final_text
+                    cx.t("action-show-original")
                 };
-                if display.is_empty() && item.audio_path.is_some() {
-                    ui.label(
-                        RichText::new(i18n.t("status-audio-saved-retry"))
-                            .italics()
-                            .weak(),
-                    );
-                } else {
-                    ui.label(display);
+                if w::menu_item(ui, ph::ARTICLE, &label, false) {
+                    if raw {
+                        st.show_raw.remove(&item.id);
+                    } else {
+                        st.show_raw.insert(item.id.clone());
+                    }
+                }
+                let label = cx.t("action-use-original");
+                if w::menu_item(ui, ph::ARROW_U_UP_LEFT, &label, false) {
+                    let _ = cx.db().update_history_text(&item.id, &item.raw_text);
+                    st.show_raw.remove(&item.id);
                 }
             }
-
-            ui.horizontal(|ui| {
-                let text_to_use = if showing_raw {
-                    item.raw_text.clone()
-                } else {
-                    item.final_text.clone()
-                };
-                if !text_to_use.is_empty() {
-                    if ui.button(i18n.t("action-copy")).clicked() {
-                        let _ = govor_platform::set_clipboard_text(&text_to_use);
-                    }
-                    if ui.button(i18n.t("action-paste-again")).clicked() {
-                        let _ = govor_platform::inject_text(&text_to_use, false);
-                    }
-                    if !is_editing && ui.button(i18n.t("action-edit")).clicked() {
-                        st.editing_id = Some(item.id.clone());
-                        st.editing_text = item.final_text.clone();
-                    }
-                }
-                if !item.raw_text.is_empty() && item.raw_text != item.final_text {
-                    let toggle_lbl = if showing_raw {
-                        i18n.t("action-show-final")
-                    } else {
-                        i18n.t("action-show-original")
-                    };
-                    if ui.button(toggle_lbl).clicked() {
-                        if showing_raw {
-                            st.show_raw.remove(&item.id);
-                        } else {
-                            st.show_raw.insert(item.id.clone());
+            if audio.is_some() {
+                w::submenu(
+                    ui,
+                    ph::ARROW_CLOCKWISE,
+                    &cx.t("action-recognize-again"),
+                    |ui| {
+                        for lang in &cx.config.selected_languages {
+                            if w::menu_item(ui, "", &format::language_name(lang, cx.i18n), false) {
+                                retry(lang);
+                            }
                         }
+                    },
+                );
+            }
+            if ui.min_size().y > 1.0 {
+                w::menu_separator(ui);
+            }
+            if w::menu_item(ui, ph::TRASH, &cx.t("action-delete"), true) {
+                let _ = cx.db().delete_history(&item.id);
+            }
+        });
+        if !empty {
+            if Btn::new(cx.t("action-paste"))
+                .icon(ph::CLIPBOARD_TEXT)
+                .small()
+                .clicked(ui)
+            {
+                dictate::paste(cx, text);
+            }
+            if Btn::new(cx.t("action-copy"))
+                .icon(ph::COPY)
+                .small()
+                .clicked(ui)
+            {
+                cx.copy(text);
+            }
+        }
+    };
+    w::split(
+        ui,
+        id.with("split"),
+        0.0,
+        vec2(0.0, 13.0),
+        RowAlign::Top,
+        right,
+        |ui| {
+            ui.horizontal_top(|ui| {
+                w::time_label(ui, &format::clock(item.created_at));
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    let recovered = item.status == "recovered";
+                    if empty {
+                        let (key, tone) = if recovered {
+                            ("badge-recovered", Tone::Warning)
+                        } else {
+                            ("badge-failed", Tone::Danger)
+                        };
+                        w::badge(ui, &cx.t(key), tone);
+                        let note = if audio.is_some() {
+                            cx.t("history-audio-kept")
+                        } else {
+                            cx.t("history-audio-gone")
+                        };
+                        w::small(ui, format!("{note} {}", meta(cx, item)));
+                    } else {
+                        if recovered {
+                            w::badge(ui, &cx.t("badge-recovered"), Tone::Warning);
+                        }
+                        w::dictation(ui, text, 15.0);
+                        let mut line = meta(cx, item);
+                        if raw {
+                            line = format!("{} · {line}", cx.t("label-original-text"));
+                        } else if recovered {
+                            line = format!("{} · {line}", cx.t("history-interrupted"));
+                        }
+                        w::small(ui, line);
                     }
-                    if showing_raw && ui.button(i18n.t("action-use-original")).clicked() {
-                        let _ = store
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .update_history_text(&item.id, &item.raw_text);
-                        st.show_raw.remove(&item.id);
+                });
+            });
+        },
+    );
+    open
+}
+
+fn editor(ui: &mut Ui, cx: &Cx<'_>, st: &mut HistoryUiState, item: &HistoryEntry) {
+    let focus = std::mem::take(&mut st.focus_editor);
+    let Some((_, text)) = st.editing.as_mut() else {
+        return;
+    };
+    let mut done = false;
+    w::bleed(ui, |ui| {
+        w::card(ui, vec2(14.0, 14.0), |ui| {
+            ui.horizontal_top(|ui| {
+                w::time_label(ui, &format::clock(item.created_at));
+                ui.vertical(|ui| {
+                    let lines = text.chars().count() / 60 + text.lines().count();
+                    let h = (lines as f32 * 22.0 + 22.0).clamp(84.0, 260.0);
+                    let r = Field::new(text, "")
+                        .multiline(h)
+                        .show(ui, ("edit", &item.id));
+                    if focus {
+                        r.request_focus();
                     }
-                }
-                if let Some(ref audio_path) = item.audio_path
-                    && std::path::Path::new(audio_path).exists()
-                    && ui
-                        .button(format!(
-                            "{} ({})",
-                            i18n.t("action-retry"),
-                            st.retry_lang.to_ascii_uppercase()
-                        ))
-                        .clicked()
-                {
-                    handle.send(UiCommand::RetryHistory {
-                        id: item.id.clone(),
-                        audio_path: audio_path.clone(),
-                        lang: st.retry_lang.clone(),
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if Btn::new(cx.t("action-save")).primary().small().clicked(ui) {
+                            st.suggestion = govor_core::pipeline::detect_edited_word_pair(
+                                &item.final_text,
+                                text,
+                            )
+                            .map(|(old, new)| (old, new, item.language.clone()));
+                            let _ = cx.db().update_history_text(&item.id, text);
+                            done = true;
+                        }
+                        if Btn::new(cx.t("action-cancel")).small().clicked(ui)
+                            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                        {
+                            done = true;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            w::small(ui, meta(cx, item))
+                        });
                     });
-                }
-                if ui.button(i18n.t("action-delete")).clicked() {
-                    let _ = store
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .delete_history(&item.id);
-                }
+                });
             });
         });
+    });
+    ui.add_space(8.0);
+    if done {
+        st.editing = None;
     }
 }

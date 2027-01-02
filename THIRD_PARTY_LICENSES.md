@@ -6,6 +6,7 @@ Govor itself is licensed under `Apache-2.0 OR MIT`.
 - **TinyASR** (vendored in `vendor/tinyasr`, commit `82df8aaa266baacd80f54f80459028dd24e55b31`, API v10): **Apache-2.0** — see `vendor/tinyasr/LICENSE`.
 - **Silero VAD** (downloaded at runtime from `TelegramMessenger/TinyASR`): **MIT**.
 - **Inter font family** (bundled in `assets/fonts/`): **SIL Open Font License 1.1** — see `assets/fonts/LICENSE-Inter.txt`.
+- **Phosphor Icons** (bundled as a font through the `egui-phosphor` crate): **MIT**.
 - **SQLite** (bundled via `rusqlite` / `libsqlite3-sys`): **Public Domain**.
 
 ## Complete Rust Crate Dependency Inventory
@@ -125,6 +126,7 @@ Govor itself is licensed under `Apache-2.0 OR MIT`.
 | `ecolor` | `0.38.1` | `MIT OR Apache-2.0` |
 | `eframe` | `0.38.1` | `MIT OR Apache-2.0` |
 | `egui` | `0.38.1` | `MIT OR Apache-2.0` |
+| `egui-phosphor` | `0.15.0` | `MIT OR Apache-2.0` |
 | `egui-wgpu` | `0.38.1` | `MIT OR Apache-2.0` |
 | `egui-winit` | `0.38.1` | `MIT OR Apache-2.0` |
 | `egui_glow` | `0.38.1` | `MIT OR Apache-2.0` |
@@ -316,6 +318,7 @@ Govor itself is licensed under `Apache-2.0 OR MIT`.
 | `objc2-ui-kit` | `0.2.2` | `MIT` |
 | `objc2-ui-kit` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` |
 | `objc2-uniform-type-identifiers` | `0.2.2` | `MIT` |
+| `objc2-uniform-type-identifiers` | `0.3.2` | `Zlib OR Apache-2.0 OR MIT` |
 | `objc2-user-notifications` | `0.2.2` | `MIT` |
 | `once_cell` | `1.21.4` | `MIT OR Apache-2.0` |
 | `once_cell_polyfill` | `1.70.2` | `MIT OR Apache-2.0` |
@@ -348,6 +351,7 @@ Govor itself is licensed under `Apache-2.0 OR MIT`.
 | `plain` | `0.2.3` | `MIT/Apache-2.0` |
 | `png` | `0.18.1` | `MIT OR Apache-2.0` |
 | `polling` | `3.12.0` | `Apache-2.0 OR MIT` |
+| `pollster` | `1.0.3` | `MIT OR Apache-2.0` |
 | `polycool` | `0.4.0` | `MIT OR Apache-2.0` |
 | `portable-atomic` | `1.15.0` | `Apache-2.0 OR MIT` |
 | `portable-atomic-util` | `0.2.8` | `Apache-2.0 OR MIT` |
@@ -374,6 +378,7 @@ Govor itself is licensed under `Apache-2.0 OR MIT`.
 | `regex-syntax` | `0.8.12` | `MIT OR Apache-2.0` |
 | `renderdoc-sys` | `1.1.0` | `MIT OR Apache-2.0` |
 | `reqwest` | `0.13.6` | `MIT OR Apache-2.0` |
+| `rfd` | `0.18.0` | `MIT` |
 | `rsqlite-vfs` | `0.2.0` | `MIT` |
 | `rubato` | `5.2.0` | `MIT OR Apache-2.0` |
 | `rusqlite` | `0.43.0` | `MIT` |

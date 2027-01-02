@@ -22,10 +22,12 @@ crossbeam-channel = { workspace = true }
 directories = { workspace = true }
 eframe = { workspace = true }
 egui = { workspace = true }
+egui-phosphor = { workspace = true }
 fluent-bundle = { workspace = true }
 fslock = { workspace = true }
 interprocess = { workspace = true }
 reqwest = { workspace = true }
+rfd = { workspace = true }
 semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

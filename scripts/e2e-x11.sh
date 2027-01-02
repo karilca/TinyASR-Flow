@@ -402,7 +402,7 @@ LEFT_WAVS="$(find "$XDG_DATA_HOME/govor/recordings" -name '*.wav' | wc -l)"
 [[ "$LEFT_WAVS" -eq 0 ]] || fail "Cancelled recording WAV not deleted after Undo expiry ($LEFT_WAVS left)"
 pass "7. Cancel without Undo deleted WAV after expiry"
 
-# 7b. Cancel WITH Undo click on the 260x40 Undo overlay processes the cancelled recording.
+# 7b. Cancel WITH Undo click on the 44 px high Undo overlay processes the cancelled recording.
 clear_editor
 UNDO_BEFORE="$(history_count)"
 "$CLI_BIN" start >/dev/null
@@ -413,14 +413,14 @@ sleep 0.2
 sleep 0.4
 UNDO_WIN=""
 for _ in $(seq 1 20); do
-  UNDO_WIN="$(xwininfo -root -tree | awk '/ 260x40\+/ {print $1; exit}' || true)"
+  UNDO_WIN="$(xwininfo -root -tree | awk '/ [0-9]+x44\+/ {print $1; exit}' || true)"
   [[ -n "$UNDO_WIN" ]] && break
   sleep 0.1
 done
-[[ -n "$UNDO_WIN" ]] || fail "Could not locate Undo overlay window (260x40)"
-UGEOM="$(xwininfo -id "$UNDO_WIN" | awk '/Absolute upper-left X:/ {x=$4} /Absolute upper-left Y:/ {y=$4} END {print x, y}')"
-read -r UX UY <<<"$UGEOM"
-xdotool mousemove --sync $((UX + 220)) $((UY + 20)) click 1
+[[ -n "$UNDO_WIN" ]] || fail "Could not locate Undo overlay window (44 px high)"
+UGEOM="$(xwininfo -id "$UNDO_WIN" | awk '/Absolute upper-left X:/ {x=$4} /Absolute upper-left Y:/ {y=$4} /Width:/ {w=$2} END {print x, y, w}')"
+read -r UX UY UW <<<"$UGEOM"
+xdotool mousemove --sync $((UX + UW - 68)) $((UY + 22)) click 1
 for _ in $(seq 1 60); do
   UNDO_AFTER="$(history_count)"
   if (( UNDO_AFTER > UNDO_BEFORE )); then

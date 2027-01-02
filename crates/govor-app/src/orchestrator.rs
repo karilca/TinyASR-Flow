@@ -8,7 +8,7 @@ use chrono::Utc;
 use crossbeam_channel::{Receiver, Select, Sender, TryRecvError, unbounded};
 use govor_asr::{AsrCommand, AsrEvent, AsrHandle, DownloadProgress, ModelManager, ModelStatus};
 use govor_audio::{AudioCapture, CrashSafeWavWriter};
-use govor_core::config::AppConfig;
+use govor_core::config::{AppConfig, ThemeMode};
 use govor_core::ipc::{IpcCommand, IpcResponse};
 use govor_core::models_manifest::{ManifestEntry, normalize_lang_code};
 use govor_core::pipeline::{
@@ -24,7 +24,7 @@ use tracing::{info, warn};
 #[derive(Debug, Clone)]
 pub enum DownloadUiEvent {
     Progress(DownloadProgress),
-    LanguageReady { lang: String },
+    LanguageReady,
     Failed { lang: String, error: String },
 }
 
@@ -41,25 +41,42 @@ pub enum UiModelStatus {
 pub struct UiSnapshot {
     pub config: AppConfig,
     pub config_rev: u64,
-    pub state_is_active: bool,
     pub manifest: Vec<ManifestEntry>,
     pub model_statuses: HashMap<String, UiModelStatus>,
     pub ready_languages: HashSet<String>,
     pub last_dictation: String,
     pub last_error: Option<String>,
+    /// Work in progress worth naming; empty when there is none.
     pub status_banner: String,
     pub download_progress: Option<DownloadProgress>,
     pub downloading_lang: Option<String>,
     pub live_preview_text: String,
+    pub phase: UiPhase,
+    pub elapsed_secs: u64,
+    /// Recent microphone RMS values (dictation or microphone test), newest last.
+    pub levels: Vec<f32>,
+    /// Shortcut already in use that was pressed while a new one was being recorded.
+    pub suspended_hit: Option<HotkeyEvent>,
     pub undo_visible: bool,
     pub warning_text: Option<String>,
     pub recovered_count: usize,
     pub is_testing_mic: bool,
-    pub mic_test_level: f32,
     pub ai_models: Vec<String>,
+    /// Locale key (`ai-…`) or a raw client error.
     pub ai_status: String,
     pub update_status: String,
 }
+
+/// What the dictation pipeline is doing, for the status line and the Dictate page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiPhase {
+    Ready,
+    Recording,
+    Processing,
+}
+
+/// Microphone levels kept for the waveform; enough for the widest page column.
+const LEVEL_HISTORY: usize = 110;
 
 impl UiSnapshot {
     pub fn is_language_ready(&self, lang: &str) -> bool {
@@ -115,7 +132,8 @@ pub enum UiCommand {
     DownloadLid,
     StartMicTest,
     StopMicTest,
-    PasteLast,
+    /// Pastes a text from the window into the active application.
+    PasteText(String),
     RetryHistory {
         id: String,
         audio_path: String,
@@ -128,7 +146,10 @@ pub enum UiCommand {
     ClearUndo,
     ClearRecovered,
     ClearLastDictation,
-    SetStatusBanner(String),
+    /// Closes the error or warning shown in the window.
+    DismissNotice,
+    /// Ignores global shortcuts while a new one is being recorded in Settings.
+    SuspendHotkeys(bool),
     Shutdown,
 }
 
@@ -306,7 +327,8 @@ pub struct Orchestrator {
     pub recovered_count: usize,
     pending_retry_ids: HashSet<String>,
     mic_test_capture: Option<AudioCapture>,
-    pub mic_test_level: f32,
+    hotkeys_suspended: bool,
+    suspended_hit: Option<HotkeyEvent>,
     pub ai_models: Vec<String>,
     pub ai_status: String,
     pub update_status: String,
@@ -343,7 +365,11 @@ impl Orchestrator {
                 let msg = if govor_platform::linux::is_wayland() {
                     govor_platform::linux::wayland::wayland_fallback_guidance().to_string()
                 } else {
-                    format!("Global hotkeys unavailable: {e}")
+                    crate::i18n::tr(
+                        &config.ui_language,
+                        "error-hotkeys",
+                        &[("error", &e.to_string())],
+                    )
                 };
                 (None, Some(msg))
             }
@@ -430,7 +456,7 @@ impl Orchestrator {
             last_dictation: String::new(),
             last_press_enter: false,
             last_error: None,
-            status_banner: "Ready".to_string(),
+            status_banner: String::new(),
             download_progress: None,
             downloading_lang: None,
             live_preview_text: String::new(),
@@ -442,9 +468,10 @@ impl Orchestrator {
             recovered_count: 0,
             pending_retry_ids: HashSet::new(),
             mic_test_capture: None,
-            mic_test_level: 0.0,
+            hotkeys_suspended: false,
+            suspended_hit: None,
             ai_models: Vec::new(),
-            ai_status: "Not checked".to_string(),
+            ai_status: "ai-not-checked".to_string(),
             update_status: String::new(),
             update_tx,
             update_rx,
@@ -467,10 +494,7 @@ impl Orchestrator {
                 self.asr.send(AsrCommand::LoadLid { lid_path, vad_path });
             }
             Err(_) => {
-                self.warning_text = Some(
-                    "Auto-detect language is enabled, but tinylid is not downloaded yet."
-                        .to_string(),
-                );
+                self.warning_text = Some(self.tr("error-lid-missing", &[]));
             }
         }
     }
@@ -484,7 +508,7 @@ impl Orchestrator {
     fn trigger_undo_cancel(&mut self) {
         self.undo_deadline = None;
         let Some(rec) = self.cancelled_recording.take() else {
-            self.status_banner = "Ready".to_string();
+            self.status_banner.clear();
             self.sync_overlay();
             return;
         };
@@ -493,10 +517,7 @@ impl Orchestrator {
             .resolve_local_paths(&self.manifest, &rec.lang)
         else {
             let _ = std::fs::remove_file(&rec.audio_path);
-            self.last_error = Some(format!(
-                "Model for {} is not downloaded yet.",
-                rec.lang.to_ascii_uppercase()
-            ));
+            self.last_error = Some(self.missing_model_message(&rec.lang));
             self.sync_overlay();
             return;
         };
@@ -504,7 +525,8 @@ impl Orchestrator {
             Ok(s) => s,
             Err(e) => {
                 let _ = std::fs::remove_file(&rec.audio_path);
-                self.last_error = Some(format!("Could not read cancelled recording: {e}"));
+                self.last_error =
+                    Some(self.tr("error-read-recording", &[("error", &e.to_string())]));
                 self.sync_overlay();
                 return;
             }
@@ -520,7 +542,7 @@ impl Orchestrator {
         let id = rec.id.clone();
         let lang = rec.lang.clone();
         self.pending_undo_jobs.insert(id.clone(), rec);
-        self.status_banner = "Transcribing…".to_string();
+        self.status_banner = self.tr("status-transcribing", &[]);
         self.asr.send(AsrCommand::TranscribeOffline(
             govor_asr::TranscribeOfflineRequest {
                 id,
@@ -537,6 +559,20 @@ impl Orchestrator {
 
     pub fn has_tray(&self) -> bool {
         self.tray.is_some()
+    }
+
+    fn tr(&self, key: &str, args: &[(&str, &str)]) -> String {
+        crate::i18n::tr(&self.config.ui_language, key, args)
+    }
+
+    fn language_in_text(&self, code: &str) -> String {
+        let i18n = crate::i18n::I18n::from_system_or_config(&self.config.ui_language);
+        crate::ui::format::language_in_text(code, &i18n)
+    }
+
+    fn missing_model_message(&self, lang: &str) -> String {
+        let name = self.language_in_text(lang);
+        self.tr("error-model-missing", &[("lang", &name)])
     }
 
     fn with_store<R>(&self, f: impl FnOnce(&Store) -> R) -> R {
@@ -724,7 +760,10 @@ impl Orchestrator {
             loop {
                 match cap.receiver().try_recv() {
                     Ok(Ok(chunk)) => {
-                        self.mic_test_level = chunk.rms;
+                        self.levels.push_back(chunk.rms);
+                        if self.levels.len() > LEVEL_HISTORY {
+                            self.levels.pop_front();
+                        }
                         changed = true;
                     }
                     Ok(Err(_)) => {}
@@ -737,7 +776,7 @@ impl Orchestrator {
             }
             if disconnected {
                 self.mic_test_capture = None;
-                self.mic_test_level = 0.0;
+                self.levels.clear();
                 changed = true;
             }
         }
@@ -749,15 +788,18 @@ impl Orchestrator {
                 DownloadUiEvent::Progress(p) => {
                     self.download_progress = Some(p);
                 }
-                DownloadUiEvent::LanguageReady { lang } => {
+                DownloadUiEvent::LanguageReady => {
                     self.download_progress = None;
                     self.downloading_lang = None;
-                    self.status_banner = format!("{} model ready", lang.to_ascii_uppercase());
+                    self.status_banner.clear();
                 }
                 DownloadUiEvent::Failed { lang, error } => {
                     self.download_progress = None;
                     self.downloading_lang = None;
-                    self.last_error = Some(format!("Download failed ({lang}): {error}"));
+                    self.last_error = Some(self.tr(
+                        "error-download",
+                        &[("lang", &self.language_in_text(&lang)), ("error", &error)],
+                    ));
                 }
             }
         }
@@ -784,6 +826,16 @@ impl Orchestrator {
             self.hotkeys = None;
         }
         for ev in hk_events {
+            if self.hotkeys_suspended {
+                if !matches!(
+                    ev,
+                    HotkeyEvent::PushToTalkUp | HotkeyEvent::CommandModeUp | HotkeyEvent::Cancel
+                ) {
+                    self.suspended_hit = Some(ev);
+                    changed = true;
+                }
+                continue;
+            }
             changed = true;
             match ev {
                 HotkeyEvent::PushToTalkDown => {
@@ -973,7 +1025,7 @@ impl Orchestrator {
                         let _ = w.append(&chunk.samples);
                     }
                     self.levels.push_back(chunk.rms);
-                    if self.levels.len() > 24 {
+                    if self.levels.len() > LEVEL_HISTORY {
                         self.levels.pop_front();
                     }
                     self.asr.send(AsrCommand::PushAudio {
@@ -1062,7 +1114,7 @@ impl Orchestrator {
             UiCommand::DownloadLid => self.download_lid_model(),
             UiCommand::StartMicTest => self.start_mic_test(),
             UiCommand::StopMicTest => self.stop_mic_test(),
-            UiCommand::PasteLast => self.paste_last(),
+            UiCommand::PasteText(text) => self.paste_text(&text),
             UiCommand::RetryHistory {
                 id,
                 audio_path,
@@ -1079,7 +1131,15 @@ impl Orchestrator {
             }
             UiCommand::ClearRecovered => self.recovered_count = 0,
             UiCommand::ClearLastDictation => self.last_dictation.clear(),
-            UiCommand::SetStatusBanner(msg) => self.status_banner = msg,
+            UiCommand::DismissNotice => {
+                self.last_error = None;
+                self.warning_text = None;
+                self.trigger_input(InputEvent::DismissError);
+            }
+            UiCommand::SuspendHotkeys(on) => {
+                self.hotkeys_suspended = on;
+                self.suspended_hit = None;
+            }
             UiCommand::Shutdown => self.shutdown_requested = true,
         }
     }
@@ -1090,9 +1150,10 @@ impl Orchestrator {
                 self.live_preview_text = text;
             }
             AsrEvent::PreviewDisabledSlow { reason } => {
+                info!(%reason, "live preview turned off");
                 self.config.live_preview_enabled = false;
                 self.save_config();
-                self.status_banner = reason;
+                self.warning_text = Some(self.tr("warning-preview-slow", &[]));
             }
             AsrEvent::LanguageSwitched { language, .. } => {
                 info!(lang = %language, "tinylid switched active language");
@@ -1146,7 +1207,7 @@ impl Orchestrator {
                     if !pipeline.final_text.trim().is_empty() {
                         self.last_dictation = pipeline.final_text;
                     }
-                    self.status_banner = "Retry complete".to_string();
+                    self.status_banner.clear();
                     self.live_preview_text.clear();
                     return;
                 }
@@ -1192,7 +1253,7 @@ impl Orchestrator {
                     self.live_preview_text.clear();
                     if !self.config.ai_enabled || self.config.ai_model.trim().is_empty() {
                         self.trigger_input(InputEvent::ErrorOccurred {
-                            message: "Command Mode needs local AI".to_string(),
+                            message: self.tr("error-command-needs-ai", &[]),
                         });
                         return;
                     }
@@ -1239,7 +1300,7 @@ impl Orchestrator {
                     let lang_clone = res.language.clone();
                     let id = res.id;
                     let tx = self.ai_tx.clone();
-                    self.status_banner = "Cleaning with local AI…".to_string();
+                    self.status_banner = self.tr("status-ai-cleaning", &[]);
                     self.live_preview_text.clear();
                     let _ = thread::Builder::new()
                         .name("govor-ai-clean".to_string())
@@ -1260,16 +1321,11 @@ impl Orchestrator {
                                         &dict_terms,
                                     )) {
                                         Ok(cleaned) => (cleaned, None),
-                                        Err(e) => (
-                                            fallback_text,
-                                            Some(format!("AI fallback to Light: {e}")),
-                                        ),
+                                        Err(e) => (fallback_text, Some(e.to_string())),
                                     },
-                                    Err(e) => {
-                                        (fallback_text, Some(format!("AI runtime error: {e}")))
-                                    }
+                                    Err(e) => (fallback_text, Some(e.to_string())),
                                 },
-                                Err(e) => (fallback_text, Some(format!("AI blocked/invalid: {e}"))),
+                                Err(e) => (fallback_text, Some(e.to_string())),
                             };
                             let _ = tx.send(AiUiEvent::CleanupDone {
                                 id,
@@ -1322,7 +1378,7 @@ impl Orchestrator {
                         let win = self.last_target_window_id.take();
                         let _ = self.inject_and_record(&text, self.last_press_enter, win);
                         self.last_press_enter = false;
-                        self.status_banner = "Pasted".to_string();
+                        self.status_banner.clear();
                     } else {
                         self.trigger_input(InputEvent::AsrCompleted { has_text: true });
                     }
@@ -1374,10 +1430,12 @@ impl Orchestrator {
                         let _ = std::fs::remove_file(&audio_path);
                     }
                 }
+                warn!(%message, "speech recognition failed");
+                let message = self.tr("error-recognition", &[("error", &message)]);
                 self.trigger_input(InputEvent::ErrorOccurred { message });
             }
             AsrEvent::ModelsUnloadedIdle => {
-                self.status_banner = "Models unloaded (idle)".to_string();
+                self.status_banner.clear();
             }
         }
     }
@@ -1401,7 +1459,8 @@ impl Orchestrator {
             } => {
                 if let Some(note) = fallback_note {
                     warn!(%note, "AI cleanup fell back to Light result");
-                    self.status_banner = note;
+                    self.status_banner.clear();
+                    self.warning_text = Some(self.tr("warning-ai-fallback", &[]));
                 }
                 let cursor = self.resolve_cursor_context_for(window_id);
                 let pipeline = finish_post_ai_pipeline(&pre, &text, cursor.as_ref());
@@ -1435,33 +1494,36 @@ impl Orchestrator {
                     self.trigger_input(InputEvent::AsrCompleted { has_text: false });
                 }
             }
-            AiUiEvent::CommandDone { meta, text } => match text {
-                Ok(output) => {
-                    if let Some(m) = meta {
-                        self.last_target_window_id = m.window_id;
-                        self.with_store(|s| {
-                            let _ = s.insert_history(&HistoryEntry {
-                                id: m.id,
-                                created_at: Utc::now(),
-                                app_id: m.app_id,
-                                language: m.language,
-                                duration_ms: m.duration_ms,
-                                raw_text: m.instruction,
-                                final_text: output.clone(),
-                                audio_path: None,
-                                status: "ok".to_string(),
+            AiUiEvent::CommandDone { meta, text } => {
+                self.status_banner.clear();
+                match text {
+                    Ok(output) => {
+                        if let Some(m) = meta {
+                            self.last_target_window_id = m.window_id;
+                            self.with_store(|s| {
+                                let _ = s.insert_history(&HistoryEntry {
+                                    id: m.id,
+                                    created_at: Utc::now(),
+                                    app_id: m.app_id,
+                                    language: m.language,
+                                    duration_ms: m.duration_ms,
+                                    raw_text: m.instruction,
+                                    final_text: output.clone(),
+                                    audio_path: None,
+                                    status: "ok".to_string(),
+                                });
                             });
+                        }
+                        self.last_dictation = output;
+                        self.trigger_input(InputEvent::AsrCompleted { has_text: true });
+                    }
+                    Err(err) => {
+                        self.trigger_input(InputEvent::ErrorOccurred {
+                            message: self.tr("error-command", &[("error", &err)]),
                         });
                     }
-                    self.last_dictation = output;
-                    self.trigger_input(InputEvent::AsrCompleted { has_text: true });
                 }
-                Err(err) => {
-                    self.trigger_input(InputEvent::ErrorOccurred {
-                        message: format!("Command Mode failed: {err}"),
-                    });
-                }
-            },
+            }
         }
     }
 
@@ -1489,7 +1551,6 @@ impl Orchestrator {
         UiSnapshot {
             config: self.config.clone(),
             config_rev: self.config_rev,
-            state_is_active: self.state_machine.is_active(),
             manifest: self.manifest.clone(),
             model_statuses,
             ready_languages,
@@ -1499,11 +1560,21 @@ impl Orchestrator {
             download_progress: self.download_progress.clone(),
             downloading_lang: self.downloading_lang.clone(),
             live_preview_text: self.live_preview_text.clone(),
+            phase: match self.state_machine.state() {
+                AppState::Idle | AppState::Error { .. } => UiPhase::Ready,
+                AppState::Recording { .. } => UiPhase::Recording,
+                _ => UiPhase::Processing,
+            },
+            elapsed_secs: match self.state_machine.state() {
+                AppState::Recording { elapsed_ms, .. } => elapsed_ms / 1000,
+                _ => 0,
+            },
+            levels: self.levels.iter().copied().collect(),
+            suspended_hit: self.suspended_hit.clone(),
             undo_visible: self.undo_deadline.is_some(),
             warning_text: self.warning_text.clone(),
             recovered_count: self.recovered_count,
             is_testing_mic: self.mic_test_capture.is_some(),
-            mic_test_level: self.mic_test_level,
             ai_models: self.ai_models.clone(),
             ai_status: self.ai_status.clone(),
             update_status: self.update_status.clone(),
@@ -1530,42 +1601,47 @@ impl Orchestrator {
 
     pub fn start_mic_test(&mut self) {
         self.stop_mic_test();
-        if let Ok(cap) = AudioCapture::start(self.config.microphone_id.clone()) {
-            self.mic_test_capture = Some(cap);
+        match AudioCapture::start(self.config.microphone_id.clone()) {
+            Ok(cap) => self.mic_test_capture = Some(cap),
+            Err(e) => {
+                self.last_error = Some(self.tr("error-microphone", &[("error", &e.to_string())]));
+            }
         }
     }
 
     pub fn stop_mic_test(&mut self) {
         if let Some(cap) = self.mic_test_capture.take() {
             cap.stop();
+            self.levels.clear();
         }
-        self.mic_test_level = 0.0;
     }
 
     pub fn check_updates_now(&mut self) {
         if !self.config.check_updates {
-            self.update_status = "Update checks disabled in Settings.".to_string();
+            self.update_status = self.tr("update-disabled", &[]);
             return;
         }
         if let Ok(endpoint) = std::env::var("GOVOR_UPDATE_URL")
             && !endpoint.trim().is_empty()
         {
             let tx = self.update_tx.clone();
-            self.update_status = "Checking for updates…".to_string();
+            let ui_language = self.config.ui_language.clone();
+            self.update_status = self.tr("update-checking", &[]);
             let _ = thread::Builder::new()
                 .name("govor-updater".to_string())
                 .spawn(move || {
                     let msg = match crate::updater::check_for_update_blocking(&endpoint) {
-                        Some((ver, url)) => format!("Update available: v{ver} ({url})"),
-                        None => format!("Up to date (v{}) or offline.", env!("CARGO_PKG_VERSION")),
+                        Some((ver, url)) => crate::i18n::tr(
+                            &ui_language,
+                            "update-available",
+                            &[("version", &ver), ("url", &url)],
+                        ),
+                        None => crate::i18n::tr(&ui_language, "update-none", &[]),
                     };
                     let _ = tx.send(msg);
                 });
         } else {
-            self.update_status = format!(
-                "v{} installed (set GOVOR_UPDATE_URL to check a release feed).",
-                env!("CARGO_PKG_VERSION")
-            );
+            self.update_status = self.tr("update-no-feed", &[]);
         }
     }
 
@@ -1576,7 +1652,7 @@ impl Orchestrator {
             allow_remote: self.config.allow_remote_ai,
         };
         let tx = self.ai_tx.clone();
-        self.ai_status = "Checking…".to_string();
+        self.ai_status = "ai-checking".to_string();
         let _ = thread::Builder::new()
             .name("govor-ai-models".to_string())
             .spawn(move || {
@@ -1598,17 +1674,13 @@ impl Orchestrator {
                 };
                 match rt.block_on(govor_ai::TextEngine::list_models(&engine)) {
                     Ok(models) => {
-                        let status = if models.is_empty() {
-                            "Connected (no models installed yet)".to_string()
-                        } else {
-                            format!("Connected ({} model(s))", models.len())
-                        };
+                        let status = "ai-connected".to_string();
                         let _ = tx.send(AiUiEvent::Models { models, status });
                     }
                     Err(_) => {
                         let _ = tx.send(AiUiEvent::Models {
                             models: Vec::new(),
-                            status: govor_ai::setup_instructions().to_string(),
+                            status: "ai-offline".to_string(),
                         });
                     }
                 }
@@ -1627,7 +1699,7 @@ impl Orchestrator {
             allow_remote: self.config.allow_remote_ai,
         };
         let tx = self.ai_tx.clone();
-        self.status_banner = "Running transform…".to_string();
+        self.status_banner = self.tr("status-transform", &[]);
         let _ = thread::Builder::new()
             .name("govor-ai-cmd".to_string())
             .spawn(move || {
@@ -1687,9 +1759,7 @@ impl Orchestrator {
                 match result {
                     Ok((lid_path, vad_path)) => {
                         asr.send(AsrCommand::LoadLid { lid_path, vad_path });
-                        let _ = tx.send(DownloadUiEvent::LanguageReady {
-                            lang: "tinylid".to_string(),
-                        });
+                        let _ = tx.send(DownloadUiEvent::LanguageReady);
                     }
                     Err(e) => {
                         let _ = tx.send(DownloadUiEvent::Failed {
@@ -1709,7 +1779,7 @@ impl Orchestrator {
         let entries = self.manifest.clone();
         let tx = self.dl_tx.clone();
         self.downloading_lang = Some(lang.clone());
-        self.status_banner = format!("Downloading {} model…", lang.to_ascii_uppercase());
+        self.status_banner.clear();
 
         let _ = thread::Builder::new()
             .name("govor-model-dl".to_string())
@@ -1738,7 +1808,7 @@ impl Orchestrator {
                 });
                 match result {
                     Ok(_) => {
-                        let _ = tx.send(DownloadUiEvent::LanguageReady { lang });
+                        let _ = tx.send(DownloadUiEvent::LanguageReady);
                     }
                     Err(e) => {
                         let _ = tx.send(DownloadUiEvent::Failed {
@@ -1785,10 +1855,7 @@ impl Orchestrator {
             .clone();
         self.config.active_language = next;
         self.save_config();
-        self.status_banner = format!(
-            "Language: {}",
-            self.config.active_language.to_ascii_uppercase()
-        );
+        self.status_banner.clear();
         self.sync_tray();
         self.sync_overlay();
     }
@@ -1798,18 +1865,20 @@ impl Orchestrator {
             return;
         }
         let text = self.last_dictation.clone();
+        self.paste_text(&text);
+    }
+
+    fn paste_text(&mut self, text: &str) {
         let app_id = govor_platform::active_app();
         let target_win = (app_id.available && app_id.window_id != 0).then_some(app_id.window_id);
-        match self.inject_and_record(&text, false, target_win) {
+        match self.inject_and_record(text, false, target_win) {
             Ok(report) if !report.clipboard_requested && !report.fallback_typed => {
-                self.last_error = Some(
-                    "Target app did not request pasted text — click Copy Last to paste manually."
-                        .to_string(),
-                );
+                self.last_error = Some(self.tr("error-paste", &[]));
             }
             Ok(_) => {}
             Err(e) => {
-                self.last_error = Some(e.to_string());
+                warn!(%e, "pasting the last dictation failed");
+                self.last_error = Some(self.tr("error-paste", &[]));
             }
         }
     }
@@ -1819,16 +1888,14 @@ impl Orchestrator {
         let Ok((asr_path, vad_path, para_path)) =
             self.model_manager.resolve_local_paths(&self.manifest, lang)
         else {
-            self.last_error = Some(format!(
-                "Model for {} is not downloaded yet.",
-                lang.to_ascii_uppercase()
-            ));
+            self.last_error = Some(self.missing_model_message(lang));
             return;
         };
         let samples = match govor_audio::read_wav_16k_mono(std::path::Path::new(audio_path)) {
             Ok(s) => s,
             Err(e) => {
-                self.last_error = Some(format!("Could not read saved recording: {e}"));
+                self.last_error =
+                    Some(self.tr("error-read-recording", &[("error", &e.to_string())]));
                 return;
             }
         };
@@ -1841,7 +1908,7 @@ impl Orchestrator {
                 .collect()
         });
         self.pending_retry_ids.insert(entry_id.to_string());
-        self.status_banner = format!("Retrying in {}…", lang.to_ascii_uppercase());
+        self.status_banner = self.tr("status-transcribing", &[]);
         self.asr.send(AsrCommand::TranscribeOffline(
             govor_asr::TranscribeOfflineRequest {
                 id: entry_id.to_string(),
@@ -1876,15 +1943,12 @@ impl Orchestrator {
                     .model_manager
                     .resolve_local_paths(&self.manifest, &lang)
                 else {
-                    let msg = format!(
-                        "Model for {} is not downloaded yet.",
-                        lang.to_ascii_uppercase()
-                    );
+                    let msg = self.missing_model_message(&lang);
                     let _ = self.state_machine.handle(InputEvent::ErrorOccurred {
                         message: msg.clone(),
                     });
                     self.last_error = Some(msg);
-                    self.status_banner = "Download model first".to_string();
+                    self.status_banner.clear();
                     return;
                 };
 
@@ -1965,7 +2029,7 @@ impl Orchestrator {
                     live_preview: self.config.live_preview_enabled,
                     live_preview_low_cpu: self.config.live_preview_low_cpu,
                 });
-                self.status_banner = "Recording…".to_string();
+                self.status_banner.clear();
             }
             Effect::PlayStartChime => {
                 if self.config.play_sounds {
@@ -1979,7 +2043,7 @@ impl Orchestrator {
             }
             Effect::StartFinalTail { tail_ms } => {
                 self.tail_deadline = Some(Instant::now() + Duration::from_millis(tail_ms));
-                self.status_banner = "Finalizing…".to_string();
+                self.status_banner = self.tr("status-transcribing", &[]);
             }
             Effect::StopAudioCapture => {
                 self.tail_deadline = None;
@@ -1992,7 +2056,7 @@ impl Orchestrator {
             }
             Effect::FinishAsr { .. } => {
                 self.asr.send(AsrCommand::Finish);
-                self.status_banner = "Transcribing…".to_string();
+                self.status_banner = self.tr("status-transcribing", &[]);
             }
             Effect::AbortActiveWork { offer_undo } => {
                 self.asr.send(AsrCommand::Cancel);
@@ -2027,13 +2091,13 @@ impl Orchestrator {
                         duration_ms,
                     });
                     self.undo_deadline = Some(Instant::now() + Duration::from_secs(4));
-                    self.status_banner = "Cancelled".to_string();
+                    self.status_banner.clear();
                 } else {
                     if let Some(p) = audio_path {
                         let _ = std::fs::remove_file(&p);
                     }
                     self.undo_deadline = None;
-                    self.status_banner = "Ready".to_string();
+                    self.status_banner.clear();
                 }
             }
             Effect::BeginInject => {
@@ -2041,14 +2105,12 @@ impl Orchestrator {
                 let target_win = self.last_target_window_id.take();
                 match self.inject_and_record(&text, self.last_press_enter, target_win) {
                     Ok(report) if report.clipboard_requested || report.fallback_typed => {
-                        self.status_banner = "Pasted".to_string();
+                        self.status_banner.clear();
                         self.last_press_enter = false;
                         let _ = self.state_machine.handle(InputEvent::InjectCompleted);
                     }
                     Ok(_) => {
-                        let msg =
-                            "Target app did not request pasted text — click Copy Last to paste manually."
-                                .to_string();
+                        let msg = self.tr("error-paste", &[]);
                         self.last_error = Some(msg.clone());
                         self.last_press_enter = false;
                         let _ = self
@@ -2057,7 +2119,7 @@ impl Orchestrator {
                     }
                     Err(e) => {
                         warn!(%e, "text injection failed; saved in history with copy fallback");
-                        let msg = format!("Paste failed: {e}");
+                        let msg = self.tr("error-paste", &[]);
                         self.last_error = Some(msg.clone());
                         let _ = govor_platform::set_clipboard_text(&text);
                         self.last_press_enter = false;
@@ -2068,16 +2130,15 @@ impl Orchestrator {
                 }
             }
             Effect::WarnApproachingLimit => {
-                self.warning_text = Some("1 minute left (20 min limit)".to_string());
-                self.status_banner = "19 min elapsed — 1 min remaining".to_string();
+                self.warning_text = Some(self.tr("warning-limit", &[]));
             }
             Effect::ShowError { message } => {
                 self.last_error = Some(message.clone());
-                self.status_banner = message;
+                self.status_banner.clear();
             }
             Effect::ReturnIdle => {
                 if self.undo_deadline.is_none() {
-                    self.status_banner = "Ready".to_string();
+                    self.status_banner.clear();
                 }
             }
         }
@@ -2113,7 +2174,12 @@ impl Orchestrator {
         let Some(ref overlay) = self.overlay else {
             return;
         };
-        let theme = if govor_platform::system_prefers_dark() {
+        let dark = match self.config.theme {
+            ThemeMode::Dark => true,
+            ThemeMode::Light => false,
+            ThemeMode::System => govor_platform::system_prefers_dark(),
+        };
+        let theme = if dark {
             OverlayTheme::Dark
         } else {
             OverlayTheme::Light
@@ -2122,7 +2188,8 @@ impl Orchestrator {
             AppState::Idle => {
                 if self.undo_deadline.is_some() {
                     OverlayView::UndoNotice {
-                        message: "Dictation cancelled".to_string(),
+                        message: self.tr("pill-cancelled", &[]),
+                        undo_label: self.tr("action-undo", &[]),
                     }
                 } else if self.config.show_idle_bar {
                     OverlayView::Idle {
@@ -2133,25 +2200,36 @@ impl Orchestrator {
                 }
             }
             AppState::Recording {
-                mode, elapsed_ms, ..
+                mode,
+                elapsed_ms,
+                warned_limit,
+                ..
             } => OverlayView::Recording {
                 language: self.config.active_language.clone(),
                 levels: self.levels.iter().copied().collect(),
                 hands_free: *mode == RecordingMode::HandsFree,
                 elapsed_secs: elapsed_ms / 1000,
-                warning: self.warning_text.clone(),
+                time_left: warned_limit.then(|| {
+                    let left = (govor_core::MAX_RECORDING_MS.saturating_sub(*elapsed_ms)) / 1000;
+                    let time = format!("{}:{:02}", left / 60, left % 60);
+                    self.tr("pill-time-left", &[("time", &time)])
+                }),
                 preview: (!self.live_preview_text.is_empty())
                     .then(|| self.live_preview_text.clone()),
             },
             AppState::Finalizing { .. }
             | AppState::Processing { .. }
             | AppState::Injecting { .. } => OverlayView::Processing {
-                language: self.config.active_language.clone(),
-                phase: 0.0,
+                label: self.tr("pill-processing", &[]),
             },
             AppState::Error { message } => OverlayView::Error {
-                message: message.clone(),
-                can_copy: !self.last_dictation.is_empty(),
+                // The pill has room for the first sentence only; the window shows the rest.
+                message: message
+                    .split_once(". ")
+                    .map_or(message.as_str(), |(first, _)| first)
+                    .trim_end_matches('.')
+                    .to_string(),
+                copy_label: (!self.last_dictation.is_empty()).then(|| self.tr("action-copy", &[])),
             },
         };
         overlay.update(view, theme);
@@ -2205,6 +2283,7 @@ mod tests {
         let config = AppConfig {
             auto_detect_language: true,
             ai_enabled: false,
+            ui_language: "en".into(),
             ..Default::default()
         };
         let (_ipc_tx, ipc_rx) = unbounded();
@@ -2219,7 +2298,7 @@ mod tests {
             assert!(
                 orch.warning_text
                     .as_deref()
-                    .is_some_and(|w| w.contains("tinylid"))
+                    .is_some_and(|w| w.contains("Language detection"))
             );
         }
 
@@ -2260,7 +2339,7 @@ mod tests {
         }));
         assert_eq!(
             orch.last_error.as_deref(),
-            Some("Command Mode needs local AI")
+            Some("Voice commands need local AI. Turn it on in Settings.")
         );
 
         // #11: Failed ASR immediately persists a "failed" History entry with audio_path.

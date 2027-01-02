@@ -19,7 +19,8 @@ Hold a global shortcut in any app, speak Croatian or English (or any model resol
 - **Languages & `tinylid` auto-detection** strictly following `docs/tinyasr-integration.md` `resolve()` and probability thresholds (`0.85` / `0.75` / `0.60`, final `>= 0.40`).
 - **Text pipeline (8 stages):** word joining, exact + multi-form Croatian dictionary (top 64 hints to `set_context_phrases`, CSV import/export), pause-gated spoken commands (`assets/commands/{en,hr}.toml`), Light cleanup (removes pure fillers/repeats while preserving `"ovaj"` / `"znači"`), snippet placeholder protection (up to 4,000 chars), optional AI cleanup, verbatim snippet expansion, and cursor-context spacing/capitalization.
 - **Optional local AI (`crates/govor-ai`):** Ollama (`http://127.0.0.1:11434/v1`) Medium/High cleanup, per-app Styles (plain text in code editors/terminals/AI chats), Command Mode, built-in & custom Transforms, strict prompt-injection delimiters, `temperature: 0.0`, thinking disabled, and output validator.
-- **History, Scratchpad & Insights:** day-grouped searchable History with crash recovery and Edit-to-Dictionary suggestions, tabbed autosaved Scratchpad, and local WPM/streak/time-saved Insights.
+- **Dictate, History, Notes & Statistics:** a start page with the shortcut, live waveform and last dictation; day-grouped searchable History with crash recovery and Edit-to-Dictionary suggestions; autosaved Notes you can dictate into; and local words-per-day/WPM/streak/time-saved Statistics.
+- **Light and dark theme** (follows the system or set by hand), shortcuts recorded by pressing them, and a three-step first run with a microphone check.
 - **Localized UI:** English and Croatian (`assets/locales/{en,hr}.ftl`).
 
 ## Platform Support Matrix
