@@ -46,7 +46,7 @@ jobs:
           $wix = Join-Path $wixDir "wix.exe"
           & $wix --version
           $binDir = Join-Path $PWD "target\release"
-          & $wix build -arch x64 -d "BinDir=$binDir" packaging/windows/govor.wxs -o dist/Govor-0.1.0-per-user.msi
+          & $wix build -arch x64 -d "BinDir=$binDir" packaging/windows/govor.wxs -o dist/Govor-0.2.0-per-user.msi
       - uses: actions/upload-artifact@v4
         with:
           name: govor-windows

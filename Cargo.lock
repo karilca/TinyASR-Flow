@@ -1962,7 +1962,7 @@ dependencies = [
 
 [[package]]
 name = "govor-ai"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "govor-core",
  "reqwest",
@@ -1975,7 +1975,7 @@ dependencies = [
 
 [[package]]
 name = "govor-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2008,7 +2008,7 @@ dependencies = [
 
 [[package]]
 name = "govor-asr"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crossbeam-channel",
  "directories",
@@ -2026,7 +2026,7 @@ dependencies = [
 
 [[package]]
 name = "govor-audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "crossbeam-channel",
@@ -2041,7 +2041,7 @@ dependencies = [
 
 [[package]]
 name = "govor-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2061,7 +2061,7 @@ dependencies = [
 
 [[package]]
 name = "govor-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "csv",
@@ -2074,7 +2074,7 @@ dependencies = [
 
 [[package]]
 name = "govor-platform"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ashpd",
  "crossbeam-channel",
@@ -2097,7 +2097,7 @@ dependencies = [
 
 [[package]]
 name = "govor-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "directories",

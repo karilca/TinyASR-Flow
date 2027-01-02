@@ -7,7 +7,7 @@
   <Package
     Name="Govor"
     Manufacturer="Govor Contributors"
-    Version="0.1.0"
+    Version="0.2.0"
     UpgradeCode="8F51A4B2-7A9C-4E12-9A6B-12F3C4D5E601"
     Scope="perUser">
     <MajorUpgrade DowngradeErrorMessage="A newer version of Govor is already installed." />
