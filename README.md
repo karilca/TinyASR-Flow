@@ -1,69 +1,137 @@
-# Govor
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/govor-dark.svg">
+    <img src="docs/images/govor-light.svg" alt="Govor" height="48">
+  </picture>
+</h1>
 
-A local, all-Rust desktop voice dictation app for Linux and Windows powered by vendored **TinyASR** (Apache-2.0, commit `82df8aaa`, API v10) and **Silero VAD**.
+**Hold a shortcut, speak, let go. The text is pasted where your cursor is.**
 
-Hold a global shortcut in any app, speak Croatian or English (or any model resolved from TinyASR's `models.json`), release, and clean text is pasted at the cursor in under 1 second (without AI).
+Govor is a dictation app for Windows and Linux. It understands Croatian, English and other languages, and the recognition runs on your computer. There is no account and no tracking.
 
-## Key Guarantees
+[Download](https://github.com/karilca/TinyASR-Flow/releases/latest) · [First dictation](#first-dictation) · [Privacy](#privacy) · [Build from source](#build-from-source)
 
-- **All Rust:** Main UI uses `eframe`/`egui`; the non-focus floating pill bar uses `tiny-skia` + `fontdue` inside native OS surfaces. Only bundled C code is SQLite via `rusqlite` (`bundled`).
-- **Local by default:** Audio and dictated text never leave your computer. Network calls are limited to model downloads from Hugging Face, optional update checks (disableable), and an optional local OpenAI-compatible AI server on `127.0.0.1` (remote hosts blocked unless explicitly opted in).
-- **Never lose a dictation:** Audio is streamed to crash-safe WAV files on disk during recording. Failures preserve the text or WAV in History with Retry/Copy.
-- **AI is optional:** Dictation works completely with no LLM installed. Any AI failure, timeout, or validation failure falls back transparently to the Light result.
-- **No admin rights required** to install or run normally.
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/dictate-dark.png">
+    <img src="docs/images/dictate-light.png" alt="The Dictate page: the shortcut, the Start dictation button, the last dictation and earlier ones from today">
+  </picture>
+</p>
 
-## Features
+## Download
 
-- **Push-to-talk & Hands-free** (double-tap or dedicated shortcut), `Esc` cancel + Undo notice, `Alt+Shift+Z` Paste Last, 20-minute cap with 19-minute warning.
-- **Non-focus floating pill bar** (draggable, live waveform, language badge, Stop/Cancel buttons, idle-hide option).
-- **Languages & `tinylid` auto-detection** strictly following `docs/tinyasr-integration.md` `resolve()` and probability thresholds (`0.85` / `0.75` / `0.60`, final `>= 0.40`).
-- **Text pipeline (8 stages):** word joining, exact + multi-form Croatian dictionary (top 64 hints to `set_context_phrases`, CSV import/export), pause-gated spoken commands (`assets/commands/{en,hr}.toml`), Light cleanup (removes pure fillers/repeats while preserving `"ovaj"` / `"znači"`), snippet placeholder protection (up to 4,000 chars), optional AI cleanup, verbatim snippet expansion, and cursor-context spacing/capitalization.
-- **Optional local AI (`crates/govor-ai`):** Ollama (`http://127.0.0.1:11434/v1`) Medium/High cleanup, per-app Styles (plain text in code editors/terminals/AI chats), Command Mode, built-in & custom Transforms, strict prompt-injection delimiters, `temperature: 0.0`, thinking disabled, and output validator.
-- **Dictate, History, Notes & Statistics:** a start page with the shortcut, live waveform and last dictation; day-grouped searchable History with crash recovery and Edit-to-Dictionary suggestions; autosaved Notes you can dictate into; and local words-per-day/WPM/streak/time-saved Statistics.
-- **Light and dark theme** (follows the system or set by hand), shortcuts recorded by pressing them, and a three-step first run with a microphone check.
-- **Localized UI:** English and Croatian (`assets/locales/{en,hr}.ftl`).
+Get the latest version from [Releases](https://github.com/karilca/TinyASR-Flow/releases/latest).
 
-## Platform Support Matrix
+| System | File |
+|---|---|
+| Windows 10 and 11, installer | `Govor-<version>-per-user.msi`, no admin rights needed |
+| Windows 10 and 11, without installing | `Govor-portable.exe` |
+| Debian, Ubuntu and related | `govor_<version>_amd64.deb` |
 
-| Capability | Linux X11 | Linux Wayland (KDE/Hyprland/Sway) | Linux GNOME Wayland | Windows 10/11 |
-|---|---|---|---|---|
-| Global hotkeys | XInput2 (key + mouse, auto-repeat filter) | `GlobalShortcuts` portal (keyboard only) | `GlobalShortcuts` portal (GNOME 48+) | `WH_KEYBOARD_LL` (ignores injected, Start-menu mask) |
-| Paste | `XTEST` (`Ctrl+Shift+V` in terminals) | `RemoteDesktop` portal | `RemoteDesktop` portal | Clipboard + `SendInput` (`KEYEVENTF_UNICODE` fallback) |
-| Floating bar | `override_redirect` ARGB (`tiny-skia`) | XWayland / tray fallback | XWayland / tray + sound | `WS_EX_NOACTIVATE \| WS_EX_LAYERED` |
-| Active app styles | `_NET_ACTIVE_WINDOW` / `WM_CLASS` | X11/XWayland best-effort | Default style (compositor hides active window) | Foreground exe |
+The Windows files are not signed, so SmartScreen may show a warning the first time. If you prefer, [build Govor yourself](#build-from-source).
 
-### Tested Platforms (Honest Scope)
-- **Tested on:** Zorin OS 18.2 (Ubuntu 24.04), KDE Plasma `5.27.12`, **X11**, PipeWire `1.0.5` (`pipewire-pulse`), plus strict 12-scenario `Xvfb`/`openbox` E2E suite (`scripts/e2e-x11.sh`).
-- **Windows 10/11:** complete hooks, tray menu, overlay click/drag/centering, multi-format clipboard, selection reader, and per-user MSI; verified via `x86_64-pc-windows-msvc` cross-check and private GitHub Actions `windows-latest` CI (awaiting live Windows PC checklist).
-- **Linux Wayland:** `GlobalShortcuts`, `RemoteDesktop` (restore-token persistence), and `Clipboard` portals wired with `wl-copy`/`wl-paste`/XWayland fallbacks; compiled & unit-tested (not yet exercised interactively on a live Wayland session).
-- **Live Ollama AI benchmark:** not executed on this machine (Ollama is not installed). See [docs/AI_BENCHMARK.md](docs/AI_BENCHMARK.md).
+## First dictation
 
-### Windows SmartScreen Notice
-Unsigned Windows executables trigger a Windows SmartScreen warning on first run. Govor does **not** attempt to bypass or suppress SmartScreen. Review the source or build locally with Cargo if desired.
+1. Open Govor. Three short steps check your microphone, ask which languages you speak and let you try a sentence. Each language model is downloaded once and then works offline.
+2. Click into any text field, in any app.
+3. Hold the shortcut, speak, and let go.
 
-## Build & Run
+| Action | Linux | Windows |
+|---|---|---|
+| Dictate while holding | `Ctrl+Alt+Space` | `Ctrl+Win` |
+| Dictate without holding | press the shortcut twice | `Ctrl+Win+Space` |
+| Cancel, with Undo | `Esc` | `Esc` |
+| Paste the last dictation again | `Alt+Shift+Z` | `Alt+Shift+Z` |
+| Edit selected text by voice (needs local AI) | `Ctrl+Alt+C` | `Ctrl+Win+Alt` |
+
+To change a shortcut, open Settings, choose the shortcut and press the new keys.
+
+## What it does
+
+- **Dictate** shows the shortcut, live sound and your last dictation. A small floating bar does the same over other apps without taking focus.
+- **History** keeps your dictations by day, with search. If recognition or pasting fails, the recording or text is waiting there.
+- **Notes** save themselves, and you can dictate straight into them.
+- **Dictionary** teaches Govor names and terms, including Croatian word forms. It can be imported and exported as CSV.
+- **Snippets** turn a short spoken phrase into a longer text, such as an address or a signature.
+- **Statistics** show words per day, speaking speed and time saved.
+
+Govor removes sounds like "um", tidies spacing and understands spoken commands for punctuation and new lines. It can also recognize which of your languages you are speaking. The interface is in English and Croatian, in a light and a dark theme.
+
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/history-dark.png">
+    <img src="docs/images/history-light.png" alt="The History page: dictations grouped by day, with a search field">
+  </picture>
+</p>
+
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/statistics-dark.png">
+    <img src="docs/images/statistics-light.png" alt="The Statistics page: time saved, a chart of words per day and the apps you dictate in most">
+  </picture>
+</p>
+
+<sub>The dictations in these pictures are made-up examples.</sub>
+
+### Local AI, if you want it
+
+Dictation works fully without AI. If you run [Ollama](https://ollama.com), LM Studio or another local server, Govor can also fix grammar, match the style to the app you are writing in and rewrite selected text. If AI fails or is too slow, you get the plain text.
+
+## Privacy
+
+Audio and text stay on your computer. Govor uses the network only to:
+
+- download language models, and the list of them, from Hugging Face,
+- check for a new version when you ask it to, which you can turn off,
+- talk to an AI server on your own computer, if you turn that on. A remote server stays blocked unless you allow it in Settings, and then dictated text is sent to it.
+
+A recording is deleted as soon as dictation succeeds, unless you choose to keep it. History is kept for 30 days by default, and you can change that or delete everything in Settings.
+
+## What works where
+
+| | Linux, X11 | Linux, Wayland | Windows 10 and 11 |
+|---|---|---|---|
+| Global shortcuts | keyboard and mouse | keyboard, through the desktop portal (GNOME 48 or newer) | keyboard and mouse |
+| Pasting | yes | through the desktop portal | yes |
+| Floating bar | yes | through XWayland, otherwise tray icon | yes |
+| Style by app | yes | where the app can be detected, not on GNOME | yes |
+
+What has been tested so far:
+
+- **Linux, X11:** used on Zorin OS 18.2 with KDE Plasma 5.27. The 12-scenario end-to-end test passed before the 0.2.0 redesign and has not been run again since.
+- **Windows:** built and tested automatically on GitHub Actions. The full manual checklist is still open.
+- **Linux, Wayland:** built and unit-tested, not yet tried in a live session.
+- **Local AI:** unit-tested, not yet measured with a live Ollama server.
+
+Details are in the [test log](docs/TESTING.md) and the [AI benchmark notes](docs/AI_BENCHMARK.md).
+
+## Build from source
+
+You need Rust 1.95 or newer. On Debian and Ubuntu, install the libraries first:
 
 ```bash
-# Run diagnostics
-cargo run -p govor-cli -- doctor
-
-# Transcribe a WAV file offline
-cargo run -p govor-cli -- transcribe sample.wav --lang hr
-
-# Launch desktop app
-cargo run -p govor-app
-
-# Control running app (e.g. Wayland compositor shortcut binding)
-govor-cli toggle
-govor-cli start
-govor-cli stop
-govor-cli cancel
-
-# Benchmark local Ollama models (20 Croatian + 20 English samples)
-govor-cli bench-ai --endpoint http://127.0.0.1:11434/v1 --models gemma4:e2b,gemma4:e4b,qwen3.5:4b
+sudo apt install pkg-config libssl-dev libxkbcommon-dev libxkbcommon-x11-0 libgl1-mesa-dev libwayland-dev
 ```
 
-## Quality Gates
+```bash
+cargo run --release -p govor-app                                    # start the app
+cargo run --release -p govor-cli -- doctor                          # check the system, microphones and models
+cargo run --release -p govor-cli -- transcribe sample.wav --lang hr # transcribe a WAV file
+```
+
+`govor-cli` also controls the running app, which is useful for binding your own shortcut on Wayland: `govor-cli toggle`, `start`, `stop` and `cancel`. To compare local AI models, run `govor-cli bench-ai`.
+
+<details>
+<summary>Packages</summary>
+
+- Debian package: `bash packaging/linux/build-deb.sh`
+- AppImage: `bash packaging/linux/build-appimage.sh`
+- Windows installer: `wix build packaging/windows/govor.wxs`, see the [release workflow](.github/workflows/release.yml)
+
+</details>
+
+<details>
+<summary>Checks before a commit</summary>
 
 ```bash
 cargo fmt --check
@@ -72,12 +140,12 @@ cargo test --workspace
 cargo deny check
 ```
 
-## Packaging
+</details>
 
-- Linux `.deb`: `bash packaging/linux/build-deb.sh`
-- Linux AppImage: `bash packaging/linux/build-appimage.sh`
-- Windows per-user MSI: `wix build packaging/windows/govor.wxs` (CI: `.github/workflows/release.yml`)
+### How it is built
 
-## Licenses
+Govor is written in Rust, with no web view. Speech recognition is [TinyASR](docs/tinyasr-integration.md) with Silero VAD, the window is drawn with egui, and your data is in a local SQLite database. More is in the [specification](docs/SPEC.md) and the [engineering decisions](docs/DECISIONS.md).
 
-Govor source code is dual-licensed under `Apache-2.0 OR MIT`. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) for TinyASR (Apache-2.0), Silero VAD (MIT), Inter font (SIL OFL-1.1), SQLite (Public Domain), and Rust crate attributions.
+## License
+
+Govor is available under `Apache-2.0 OR MIT`, whichever you prefer. The licenses of TinyASR, Silero VAD, the Inter font, SQLite and the Rust libraries are in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
