@@ -56,6 +56,16 @@
   - `testdata/audio3.flac` (`--lang hr`, 13.69 s, load 325 ms, transcribe 505 ms): `Can you please tell me where I can find Bay care and the coffee shop for this morning a run?`
   - `testdata/audio3.flac` (`--lang en`, 13.69 s, load 521 ms, transcribe 328 ms): `Can you please tell me where I can find bakery and coffee shop for this morning gun?`
 
+## Redesign of the Main Window (2027-01-02)
+Environment: cloud container, dev build of the real `govor` under `Xvfb` with software rendering and a PulseAudio null source as the microphone. No window manager, no speech models (Hugging Face was not reachable there).
+- [x] Every page and every Settings section opened in the light theme at 1040x700; Dictate, History and Settings also in the dark theme; the main pages in English at 760x520.
+- [x] Recording from the Dictate page shows the live waveform and time in the window and in the floating bar; Cancel shows the notice with Undo.
+- [x] Shortcut recording in Settings: a new shortcut is saved, a shortcut already in use is refused with a notice.
+- [x] History hover actions, menu and editing; a snippet, a dictionary word and a note typed by hand; the three first-run steps with the microphone check.
+- [x] "Delete all data" asks for confirmation, deletes everything and returns to the first run.
+- [ ] Dictation with a real model, `scripts/e2e-x11.sh` and the file dialogs after the redesign: **not run** (the E2E script was adjusted for the new floating bar size).
+- [ ] The new window on a real Windows PC and on Wayland: **not run**.
+
 ## Other Features (Unit-tested / Built Only — Awaiting Live App Verification)
 - [ ] Real-app dictation into browser, office app, and code editor
 - [ ] Floating bar drag, Stop/Cancel/Retry/Copy click buttons in real app (Undo click verified in E2E #7b)

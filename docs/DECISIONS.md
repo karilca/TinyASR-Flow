@@ -41,3 +41,9 @@
 ## D-010: TinyASR `staticlib` Kept Unmodified
 - **Context:** `vendor/tinyasr/Cargo.toml` defines `crate-type = ["rlib", "staticlib"]` and `[profile.release] panic = "abort"`. Cargo ignores `[profile.*]` on path dependencies, and Phase 0 verified `std::panic::catch_unwind` catches panics properly with zero build errors.
 - **Decision:** Keep `vendor/tinyasr` completely unmodified from commit `82df8aaa266baacd80f54f80459028dd24e55b31`.
+
+## D-011: Redesigned Main Window — Sidebar, Icon Font and Native File Dialogs
+- **Context:** The first UI was a row of tabs with default egui controls. The user approved a full redesign (layout, palette, wording and functions) on 2027-01-02.
+- **Decision:** Group pages in a left sidebar (Dictate, History, Notes / Dictionary, Snippets / Statistics / Settings), draw all controls from one set in `ui/widgets.rs` with the colours of `ui/theme.rs`, and use the same palette in the floating bar. Transforms stay inside Settings, "Local AI".
+- **Dependencies:** `egui-phosphor 0.15.0` (MIT, icons as a font, no image decoding) and `rfd 0.18.0` (MIT, `xdg-portal` feature, so no GTK on Linux) for dictionary import and export.
+- **Trade-off:** On Linux the file dialog needs a running XDG desktop portal with a file chooser.

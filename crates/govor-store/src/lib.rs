@@ -5,7 +5,7 @@ pub mod migrations;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, Local, Utc};
 use directories::ProjectDirs;
 use govor_core::config::{AppConfig, RetentionPolicy};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -79,8 +79,14 @@ pub struct InsightsSummary {
     pub avg_wpm: f64,
     pub day_streak: u64,
     pub estimated_minutes_saved: f64,
+    /// `(application, words)`; the name is empty when the active application was not known.
     pub top_apps: Vec<(String, u64)>,
+    /// Words per local calendar day, oldest first, always [`INSIGHT_DAYS`] entries.
+    pub daily_words: Vec<(chrono::NaiveDate, u64)>,
 }
+
+/// Number of days covered by [`InsightsSummary::daily_words`].
+pub const INSIGHT_DAYS: i64 = 14;
 
 pub struct Store {
     conn: Connection,
@@ -471,6 +477,11 @@ impl Store {
             std::collections::HashMap::new();
         let mut days: std::collections::BTreeSet<chrono::NaiveDate> =
             std::collections::BTreeSet::new();
+        let today = Local::now().date_naive();
+        let mut daily_words: Vec<(chrono::NaiveDate, u64)> = (0..INSIGHT_DAYS)
+            .rev()
+            .map(|n| (today - Duration::days(n), 0))
+            .collect();
 
         for item in &items {
             if item.final_text.trim().is_empty() {
@@ -479,9 +490,13 @@ impl Store {
             let words = item.final_text.split_whitespace().count() as u64;
             total_words += words;
             total_ms += item.duration_ms;
-            let app = item.app_id.clone().unwrap_or_else(|| "Unknown".to_string());
+            let app = item.app_id.clone().unwrap_or_default();
             *app_counts.entry(app).or_insert(0) += words;
-            days.insert(item.created_at.date_naive());
+            let day = item.created_at.with_timezone(&Local).date_naive();
+            days.insert(day);
+            if let Some(slot) = daily_words.iter_mut().find(|(d, _)| *d == day) {
+                slot.1 += words;
+            }
         }
 
         let speaking_mins = total_ms as f64 / 60_000.0;
@@ -495,7 +510,7 @@ impl Store {
         let saved = (typing_mins - speaking_mins).max(0.0);
 
         let mut streak = 0u64;
-        let mut cursor = Utc::now().date_naive();
+        let mut cursor = today;
         if !days.contains(&cursor) {
             cursor -= Duration::days(1);
         }
@@ -515,6 +530,7 @@ impl Store {
             day_streak: streak,
             estimated_minutes_saved: saved,
             top_apps,
+            daily_words,
         })
     }
 
@@ -578,6 +594,24 @@ mod tests {
 
         let insights = store.compute_insights().unwrap();
         assert_eq!(insights.total_words, 2);
+        assert_eq!(insights.day_streak, 1);
+
+        // Daily words cover exactly two weeks and ignore anything older.
+        for (id, age) in [("day-3", 3), ("day-20", 20)] {
+            store
+                .insert_history(&HistoryEntry {
+                    id: id.into(),
+                    created_at: Utc::now() - Duration::days(age),
+                    final_text: "jedan dva tri".into(),
+                    ..entry.clone()
+                })
+                .unwrap();
+        }
+        let daily = store.compute_insights().unwrap().daily_words;
+        assert_eq!(daily.len(), 14);
+        assert_eq!(daily[13], (Local::now().date_naive(), 2));
+        assert_eq!(daily[10].1, 3);
+        assert_eq!(daily.iter().map(|d| d.1).sum::<u64>(), 5);
 
         store.delete_all_data().unwrap();
         assert!(store.list_history("", 10).unwrap().is_empty());

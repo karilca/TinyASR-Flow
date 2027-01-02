@@ -1,4 +1,4 @@
-use fluent_bundle::{FluentBundle, FluentResource};
+use fluent_bundle::{FluentArgs, FluentBundle, FluentResource};
 use unic_langid::LanguageIdentifier;
 
 const EN_FTL: &str = include_str!("../../../assets/locales/en.ftl");
@@ -42,17 +42,54 @@ impl I18n {
     }
 
     pub fn t(&self, key: &str) -> String {
-        let Some(msg) = self.bundle.get_message(key) else {
-            return key.to_string();
-        };
-        let Some(pattern) = msg.value() else {
+        self.format(key, None)
+    }
+
+    /// Message with text arguments.
+    pub fn t_args(&self, key: &str, args: &[(&str, &str)]) -> String {
+        let mut fa = FluentArgs::new();
+        for (k, v) in args {
+            fa.set(*k, v.to_string());
+        }
+        self.format(key, Some(&fa))
+    }
+
+    /// Message whose wording depends on a count; `{ $n }` is shown with digit grouping.
+    pub fn t_count(&self, key: &str, n: u64) -> String {
+        let mut fa = FluentArgs::new();
+        fa.set("n", n);
+        fa.set("num", self.number(n));
+        self.format(key, Some(&fa))
+    }
+
+    /// Integer with the thousands separator of the interface language.
+    pub fn number(&self, n: u64) -> String {
+        let sep = if self.lang == "hr" { '.' } else { ',' };
+        let digits = n.to_string();
+        let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+        for (i, c) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i).is_multiple_of(3) {
+                out.push(sep);
+            }
+            out.push(c);
+        }
+        out
+    }
+
+    fn format(&self, key: &str, args: Option<&FluentArgs>) -> String {
+        let Some(pattern) = self.bundle.get_message(key).and_then(|m| m.value()) else {
             return key.to_string();
         };
         let mut errors = Vec::new();
         self.bundle
-            .format_pattern(pattern, None, &mut errors)
+            .format_pattern(pattern, args, &mut errors)
             .into_owned()
     }
+}
+
+/// One-off translation for threads that do not own an [`I18n`].
+pub fn tr(ui_language: &str, key: &str, args: &[(&str, &str)]) -> String {
+    I18n::from_system_or_config(ui_language).t_args(key, args)
 }
 
 #[cfg(test)]
@@ -78,6 +115,61 @@ mod tests {
         let hr = extract_keys(HR_FTL);
         assert!(!en.is_empty());
         assert_eq!(en, hr, "en.ftl and hr.ftl keys diverged");
+    }
+
+    #[test]
+    fn every_key_used_in_code_exists() {
+        let known = extract_keys(EN_FTL);
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut missing = Vec::new();
+        for dir in [src.clone(), src.join("ui")] {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) != Some("rs")
+                    || path.ends_with("i18n.rs")
+                {
+                    continue;
+                }
+                let content = std::fs::read_to_string(&path).unwrap();
+                for call in [".t(", ".t_args(", ".t_count(", ".tr("] {
+                    for part in content.split(call).skip(1) {
+                        let Some(rest) = part.trim_start().strip_prefix('"') else {
+                            continue;
+                        };
+                        let key = rest.split('"').next().unwrap_or_default();
+                        if !known.contains(key) {
+                            missing.push(format!("{}: {key}", path.display()));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "Unknown keys:\n{}", missing.join("\n"));
+    }
+
+    #[test]
+    fn croatian_counts_and_numbers_are_grammatical() {
+        let hr = I18n::new("hr");
+        assert_eq!(hr.t_count("count-words", 1), "1 riječ");
+        assert_eq!(hr.t_count("count-words", 3), "3 riječi");
+        assert_eq!(
+            hr.t_count("notice-recovered", 21),
+            "Pronađena je 21 nedovršena snimka"
+        );
+        assert_eq!(
+            hr.t_count("notice-recovered", 4),
+            "Pronađene su 4 nedovršene snimke"
+        );
+        assert_eq!(
+            hr.t_count("notice-recovered", 11),
+            "Pronađeno je 11 nedovršenih snimki"
+        );
+        assert_eq!(hr.number(4575), "4.575");
+        assert_eq!(I18n::new("en").number(1_234_567), "1,234,567");
+        assert_eq!(
+            hr.t_args("error-model-missing", &[("lang", "HR")]),
+            "Nedostaje model za HR. Bez njega diktat ne može početi."
+        );
     }
 
     #[test]
