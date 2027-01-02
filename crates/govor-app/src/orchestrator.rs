@@ -65,6 +65,7 @@ pub struct UiSnapshot {
     /// Locale key (`ai-…`) or a raw client error.
     pub ai_status: String,
     pub update_status: String,
+    pub update_url: Option<String>,
 }
 
 /// What the dictation pipeline is doing, for the status line and the Dictate page.
@@ -332,8 +333,10 @@ pub struct Orchestrator {
     pub ai_models: Vec<String>,
     pub ai_status: String,
     pub update_status: String,
-    update_tx: Sender<String>,
-    update_rx: Receiver<String>,
+    /// Page of the newer release, when the last check found one.
+    update_url: Option<String>,
+    update_tx: Sender<(String, Option<String>)>,
+    update_rx: Receiver<(String, Option<String>)>,
     ai_tx: Sender<AiUiEvent>,
     ai_rx: Receiver<AiUiEvent>,
 }
@@ -473,6 +476,7 @@ impl Orchestrator {
             ai_models: Vec::new(),
             ai_status: "ai-not-checked".to_string(),
             update_status: String::new(),
+            update_url: None,
             update_tx,
             update_rx,
             ai_tx,
@@ -1081,8 +1085,9 @@ impl Orchestrator {
         }
 
         // Drain update check results
-        while let Ok(msg) = self.update_rx.try_recv() {
+        while let Ok((msg, url)) = self.update_rx.try_recv() {
             self.update_status = msg;
+            self.update_url = url;
             changed = true;
         }
 
@@ -1578,6 +1583,7 @@ impl Orchestrator {
             ai_models: self.ai_models.clone(),
             ai_status: self.ai_status.clone(),
             update_status: self.update_status.clone(),
+            update_url: self.update_url.clone(),
         }
     }
 
@@ -1617,31 +1623,34 @@ impl Orchestrator {
     }
 
     pub fn check_updates_now(&mut self) {
+        self.update_url = None;
         if !self.config.check_updates {
             self.update_status = self.tr("update-disabled", &[]);
             return;
         }
-        if let Ok(endpoint) = std::env::var("GOVOR_UPDATE_URL")
-            && !endpoint.trim().is_empty()
-        {
-            let tx = self.update_tx.clone();
-            let ui_language = self.config.ui_language.clone();
-            self.update_status = self.tr("update-checking", &[]);
-            let _ = thread::Builder::new()
-                .name("govor-updater".to_string())
-                .spawn(move || {
-                    let msg = match crate::updater::check_for_update_blocking(&endpoint) {
-                        Some((ver, url)) => crate::i18n::tr(
-                            &ui_language,
-                            "update-available",
-                            &[("version", &ver), ("url", &url)],
-                        ),
-                        None => crate::i18n::tr(&ui_language, "update-none", &[]),
-                    };
-                    let _ = tx.send(msg);
+        let tx = self.update_tx.clone();
+        let ui_language = self.config.ui_language.clone();
+        self.update_status = self.tr("update-checking", &[]);
+        let spawned = thread::Builder::new()
+            .name("govor-updater".to_string())
+            .spawn(move || {
+                let result = crate::updater::check_for_update_blocking(&crate::updater::endpoint());
+                let tr = |key, args: &[(&str, &str)]| crate::i18n::tr(&ui_language, key, args);
+                let _ = tx.send(match result {
+                    Ok(Some(new)) => (
+                        tr("update-available", &[("version", &new.version)]),
+                        Some(new.url),
+                    ),
+                    Ok(None) => (tr("update-none", &[]), None),
+                    Err(e) => {
+                        tracing::warn!(%e, "update check failed");
+                        (tr("update-failed", &[]), None)
+                    }
                 });
-        } else {
-            self.update_status = self.tr("update-no-feed", &[]);
+            });
+        if let Err(e) = spawned {
+            tracing::warn!(%e, "could not start the update check");
+            self.update_status = self.tr("update-failed", &[]);
         }
     }
 

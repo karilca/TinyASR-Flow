@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="0.1.0"
+VERSION="0.2.0"
 ARCH="amd64"
 PKG_NAME="govor"
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -33,7 +33,7 @@ Version: ${VERSION}
 Section: utils
 Priority: optional
 Architecture: ${ARCH}
-Depends: libc6, libssl3, libwayland-client0, libx11-6, libxi6, libxtst6, libxkbcommon0
+Depends: libc6, libssl3, libwayland-client0, libx11-6, libxi6, libxtst6, libxkbcommon0, libxkbcommon-x11-0
 Maintainer: Govor Maintainers <dev@govor.local>
 Description: Local on-device voice dictation powered by TinyASR
  Hold a global hotkey in any app, speak Croatian or English, release,

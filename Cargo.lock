@@ -1226,6 +1226,7 @@ dependencies = [
  "profiling",
  "raw-window-handle",
  "web-time",
+ "webbrowser",
  "windows-sys 0.61.2",
  "winit",
 ]
@@ -1962,7 +1963,7 @@ dependencies = [
 
 [[package]]
 name = "govor-ai"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "govor-core",
  "reqwest",
@@ -1975,7 +1976,7 @@ dependencies = [
 
 [[package]]
 name = "govor-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2008,7 +2009,7 @@ dependencies = [
 
 [[package]]
 name = "govor-asr"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crossbeam-channel",
  "directories",
@@ -2026,7 +2027,7 @@ dependencies = [
 
 [[package]]
 name = "govor-audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "crossbeam-channel",
@@ -2041,7 +2042,7 @@ dependencies = [
 
 [[package]]
 name = "govor-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2061,7 +2062,7 @@ dependencies = [
 
 [[package]]
 name = "govor-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "csv",
@@ -2074,7 +2075,7 @@ dependencies = [
 
 [[package]]
 name = "govor-platform"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ashpd",
  "crossbeam-channel",
@@ -2097,7 +2098,7 @@ dependencies = [
 
 [[package]]
 name = "govor-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "directories",
@@ -5292,6 +5293,22 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "webbrowser"
+version = "1.2.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c39686b80869b46f4aae7bbd53eaf12c035e30dbc4b4f0840eb94241655f26e"
+dependencies = [
+ "jni",
+ "log",
+ "ndk-context",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "url",
+ "web-sys",
 ]
 
 [[package]]

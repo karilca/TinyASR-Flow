@@ -248,7 +248,14 @@ fn general(ui: &mut Ui, cx: &mut Cx<'_>) {
         };
         rows.row(ui, &name, &note, |ui| {
             cx.dirty |= w::toggle(ui, &mut cx.config.check_updates, &name);
-            if cx.config.check_updates && Btn::new(cx.t("action-check-now")).small().clicked(ui) {
+            if !cx.config.check_updates {
+                return;
+            }
+            if let Some(url) = &cx.snap.update_url {
+                if Btn::new(cx.t("action-open-release")).small().clicked(ui) {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                }
+            } else if Btn::new(cx.t("action-check-now")).small().clicked(ui) {
                 cx.send(UiCommand::CheckUpdates);
             }
         });
